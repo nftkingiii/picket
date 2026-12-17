@@ -23,7 +23,7 @@ export interface Reply {
 
 export const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-export const UA = "picket-miner/0.1 (+https://picket.up.railway.app/health)";
+export const UA = "picket-miner/0.1";
 
 export async function getJson(ctx: Ctx, url: string, init: RequestInit = {}): Promise<unknown> {
   const r = await ctx.fetch(url, { ...init, headers: { "user-agent": UA, ...(init.headers ?? {}) }, signal: AbortSignal.timeout(ctx.timeoutMs) });

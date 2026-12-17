@@ -14,7 +14,7 @@ description: >
   (MX, TXT, SPF, DMARC, any record type) ask Google and Cloudflare DNS and report the DNS status, with SPF and DMARC
   posture alongside. IP geolocation reads ip-api.com, with ipinfo.io and ipwho.is beside it and anycast addresses
   marked. No API keys.
-base_url: https://picket.up.railway.app
+base_url: https://34-9-78-236.sslip.io/picket
 
 rate_limit_per_sec: 2
 cache_ttl_sec: 0
@@ -22,7 +22,7 @@ circuit_threshold: 5
 circuit_cooldown_seconds: 30
 
 docs:
-  website: https://picket.up.railway.app/health
+  website: https://34-9-78-236.sslip.io/picket/health
 
 limitations:
   - code: MAX_PARAM_LENGTH
