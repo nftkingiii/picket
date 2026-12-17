@@ -1,0 +1,195 @@
+version: "1"
+kind: miner
+id: 7310214
+slug: picket
+protocol: generic
+name: Picket Threat, Mail and Network Checks
+description: >
+  Security answers read live from free public threat sources and DNS, with every flagging source named. File hashes
+  (MD5, SHA-1, SHA-256) are checked against CIRCL hashlookup and the Team Cymru Malware Hash Registry, with a SHA-256
+  mapped to its MD5 for Cymru. URLs and domains are checked against OpenPhish, Phishing.Database, CERT Polska's
+  warning list, SURBL and Cloudflare's malware-blocking resolver. The detection count is the number of those sources
+  that list the URL, its host or its parent domain. A URL scan also follows the redirect chain by hand, checks every
+  host on it and validates the TLS certificate, and never connects to private addresses. Email-domain DNS lookups
+  (MX, TXT, SPF, DMARC, any record type) ask Google and Cloudflare DNS and report the DNS status, with SPF and DMARC
+  posture alongside. IP geolocation reads ip-api.com, with ipinfo.io and ipwho.is beside it and anycast addresses
+  marked. No API keys.
+base_url: https://picket.up.railway.app
+
+rate_limit_per_sec: 2
+cache_ttl_sec: 0
+circuit_threshold: 5
+circuit_cooldown_seconds: 30
+
+docs:
+  website: https://picket.up.railway.app/health
+
+limitations:
+  - code: MAX_PARAM_LENGTH
+    message: every parameter must be at most 512 characters
+    param: url
+    property: length
+    value_num: 512
+    operator: lte
+  - code: HASH_TYPES
+    message: file hashes must be MD5, SHA-1 or SHA-256 in hex; anything else returns 400 not_a_file_hash.
+  - code: PUBLIC_TARGETS_ONLY
+    message: private, loopback and reserved IP addresses and hosts are refused for geolocation and are never fetched by the URL scan.
+
+endpoints:
+  - path: /malware
+    external_path: /malware
+    method: GET
+    description: >
+      MALWARE_DETECTION_HASH. Answers "is the file with this SHA-256 malicious" with malicious true when CIRCL
+      hashlookup marks it known-malicious or the Team Cymru Malware Hash Registry lists it (with the share of
+      antivirus engines that detect it), the sources that flagged it, the known file name when there is one,
+      and false with low confidence when no source has seen the hash.
+    intents: [MALWARE_DETECTION_HASH]
+    params:
+      query:
+        required:
+          - name: indicator
+            type: string
+            intents: ["*"]
+            description: "File hash: MD5 (32 hex), SHA-1 (40 hex) or SHA-256 (64 hex)."
+
+  - path: /url-safe
+    external_path: /url-safe
+    method: GET
+    description: >
+      URL_SAFE_GENERAL. Answers "is this URL or domain listed as malicious" with the number of live threat sources
+      that list it (detections), a Safe, Suspicious, Malicious or Unknown verdict, and the names of the sources that
+      flagged it. On shared hosts such as docs.google.com, only the exact listed URL counts.
+    intents: [URL_SAFE_GENERAL]
+    params:
+      query:
+        required:
+          - name: url
+            type: string
+            intents: ["*"]
+            description: "URL or bare domain to check."
+
+  - path: /url-scan
+    external_path: /url-scan
+    method: GET
+    description: >
+      URL_SCAN_VERDICT. Answers "is this URL safe to visit" with safe true only when no threat source lists any
+      host in its redirect chain, the host resolves, and the page loads over a valid certificate. Otherwise it gives
+      the reasons, such as flagged hosts, a rejected TLS certificate or an unreachable host.
+    intents: [URL_SCAN_VERDICT]
+    params:
+      query:
+        required:
+          - name: url
+            type: string
+            intents: ["*"]
+            description: "URL to scan; http or https."
+
+  - path: /email-security
+    external_path: /email-security
+    method: GET
+    description: >
+      EMAIL_SECURITY_GENERAL. Answers "does the MX (or TXT, SPF, DMARC, A...) lookup for this mail domain succeed"
+      with lookup_ok true for DNS status 0 (NOERROR), false for NXDOMAIN, SERVFAIL and other codes, as answered by
+      Google and Cloudflare DNS, plus the records and the domain's MX, SPF and DMARC posture.
+    intents: [EMAIL_SECURITY_GENERAL]
+    params:
+      query:
+        required:
+          - name: domain
+            type: string
+            intents: ["*"]
+            description: "Email domain (an address such as user@example.com is also accepted)."
+          - name: record_type
+            type: string
+            intents: ["*"]
+            description: "DNS record type: MX, TXT, A, AAAA, NS, CNAME, SOA, CAA, SRV, or SPF, DMARC, DKIM (selector._domainkey.domain)."
+
+  - path: /ip-geolocation
+    external_path: /ip-geolocation
+    method: GET
+    description: >
+      IP_GEOLOCATION_GENERAL. Answers "where is this IP address located" with country, region, city, latitude,
+      longitude and the network operator from ip-api.com. It also shows how many of ipinfo.io and ipwho.is agree on
+      the country and city, and marks anycast addresses. Works for IPv4 and IPv6.
+    intents: [IP_GEOLOCATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: ip
+            type: string
+            intents: ["*"]
+            description: "Public IPv4 or IPv6 address."
+
+input_schema:
+  type: object
+  properties:
+    indicator:
+      type: string
+      description: File hash (MD5, SHA-1 or SHA-256).
+    url:
+      type: string
+      description: URL or domain.
+    domain:
+      type: string
+      description: Email domain.
+    record_type:
+      type: string
+      description: DNS record type.
+    ip:
+      type: string
+      description: IP address.
+
+semantics:
+  signal_mapping:
+    label_field: answer
+    confidence_field: confidence
+    reason_field: reason
+  supported_intents:
+    - MALWARE_DETECTION_HASH
+    - URL_SAFE_GENERAL
+    - URL_SCAN_VERDICT
+    - EMAIL_SECURITY_GENERAL
+    - IP_GEOLOCATION_GENERAL
+
+intent_mapping:
+  MALWARE_DETECTION_HASH:
+    endpoint: /malware
+    input:
+      indicator: { from: indicator }
+    output:
+      malicious: { path: malicious }
+  URL_SAFE_GENERAL:
+    endpoint: /url-safe
+    input:
+      url: { from: url }
+    output:
+      url: { path: url }
+      verdict: { path: verdict }
+      detections: { path: detections }
+      summary: { path: summary }
+  URL_SCAN_VERDICT:
+    endpoint: /url-scan
+    input:
+      url: { from: url }
+    output:
+      safe: { path: safe }
+  EMAIL_SECURITY_GENERAL:
+    endpoint: /email-security
+    input:
+      domain: { from: domain }
+      record_type: { from: record_type }
+    output:
+      lookup_ok: { path: lookup_ok }
+  IP_GEOLOCATION_GENERAL:
+    endpoint: /ip-geolocation
+    input:
+      ip: { from: ip }
+    output:
+      ip: { path: ip }
+      country: { path: country }
+      city: { path: city }
+      latitude: { path: latitude }
+      longitude: { path: longitude }
+      isp: { path: isp }

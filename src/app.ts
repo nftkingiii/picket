@@ -1,0 +1,46 @@
+import { HttpError, type Ctx, type Reply } from "./core.ts";
+import { createEmail } from "./email.ts";
+import { explain } from "./explain.ts";
+import { createFeeds } from "./feeds.ts";
+import { createGeo } from "./geo.ts";
+import { createHash } from "./hash.ts";
+import { createUrl } from "./url.ts";
+
+export const defaultCtx = (): Ctx => ({
+  fetch: (url, init) => fetch(url, init),
+  now: () => Date.now(),
+  timeoutMs: 6000,
+});
+
+export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx)) {
+  const hash = createHash(ctx);
+  const url = createUrl(ctx, feeds);
+  const email = createEmail(ctx);
+  const geo = createGeo(ctx);
+  const p = (q: URLSearchParams, ...ks: string[]): string => ks.map((k) => q.get(k)).find((v) => v) ?? "";
+
+  const routes: Record<string, (q: URLSearchParams) => Promise<Record<string, unknown>>> = {
+    "/malware": (q) => hash(p(q, "indicator", "hash", "sha256")),
+    "/url-safe": (q) => url.safe(p(q, "url", "domain")),
+    "/url-scan": (q) => url.scan(p(q, "url")),
+    "/email-security": (q) => email(p(q, "domain"), p(q, "record_type", "type")),
+    "/ip-geolocation": (q) => geo(p(q, "ip")),
+  };
+
+  async function handle(path: string, query: URLSearchParams): Promise<Reply> {
+    const route = routes[path];
+    if (!route) return { status: 404, body: { error: "not_found" } };
+    for (const v of query.values()) {
+      if (v.length > 512) return { status: 400, body: { error: "param_too_long", max: 512 } };
+    }
+    try {
+      const body = await route(query);
+      const e = explain(path, body);
+      return { status: 200, body: { ...body, ...e, confidence: Math.round(e.confidence * 100) / 100 } };
+    } catch (e) {
+      if (e instanceof HttpError) return { status: e.status, body: { error: e.code, ...e.extra } };
+      return { status: 502, body: { error: "upstream_failure" } };
+    }
+  }
+  return Object.assign(handle, { feeds });
+}
