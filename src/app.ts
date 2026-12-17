@@ -1,9 +1,12 @@
 import { HttpError, type Ctx, type Reply } from "./core.ts";
+import { createDns } from "./dns.ts";
 import { createEmail } from "./email.ts";
 import { explain } from "./explain.ts";
 import { createFeeds } from "./feeds.ts";
 import { createGeo } from "./geo.ts";
 import { createHash } from "./hash.ts";
+import { createSsl, type Probe, type Resolve } from "./ssl.ts";
+import { createIpFeeds, createThreat } from "./threat.ts";
 import { createUrl } from "./url.ts";
 
 export const defaultCtx = (): Ctx => ({
@@ -12,11 +15,20 @@ export const defaultCtx = (): Ctx => ({
   timeoutMs: 6000,
 });
 
-export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx)) {
+export interface Deps {
+  resolve?: Resolve;
+  probe?: Probe;
+}
+
+export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), deps: Deps = {}) {
   const hash = createHash(ctx);
   const url = createUrl(ctx, feeds);
   const email = createEmail(ctx);
   const geo = createGeo(ctx);
+  const dns = createDns(ctx);
+  const ssl = createSsl(ctx, deps.resolve, deps.probe);
+  const ipFeeds = createIpFeeds(ctx);
+  const threat = createThreat(ctx, { ipFeeds, hash, urlSafe: url.safe });
   const p = (q: URLSearchParams, ...ks: string[]): string => ks.map((k) => q.get(k)).find((v) => v) ?? "";
 
   const routes: Record<string, (q: URLSearchParams) => Promise<Record<string, unknown>>> = {
@@ -25,6 +37,9 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx)) {
     "/url-scan": (q) => url.scan(p(q, "url")),
     "/email-security": (q) => email(p(q, "domain"), p(q, "record_type", "type")),
     "/ip-geolocation": (q) => geo(p(q, "ip")),
+    "/dns": (q) => dns(p(q, "name", "domain", "host"), p(q, "record_type", "type")),
+    "/ssl": (q) => ssl(p(q, "host", "domain", "url")),
+    "/threat": (q) => threat(p(q, "indicator", "ip", "domain", "url", "hash")),
   };
 
   async function handle(path: string, query: URLSearchParams): Promise<Reply> {
@@ -42,5 +57,5 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx)) {
       return { status: 502, body: { error: "upstream_failure" } };
     }
   }
-  return Object.assign(handle, { feeds });
+  return Object.assign(handle, { feeds, ipFeeds });
 }

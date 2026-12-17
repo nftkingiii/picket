@@ -64,4 +64,5 @@ const port = Number(process.env.PORT ?? 8080);
 server.listen(port, process.env.HOST ?? "0.0.0.0", () => console.log(`picket listening on ${port}`));
 
 // load the threat feeds before the first request needs them
+void handle.ipFeeds.warm();
 void handle.feeds.warm().then(() => console.log("feeds", handle.feeds.feeds.map((f) => `${f.name}:${f.hosts.size + f.urls.size}`).join(" ")));

@@ -37,6 +37,34 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
         confidence: b.anycast ? 0.6 : b.sources_agree_city >= 2 ? 0.9 : b.sources_agree_country >= 2 ? 0.8 : 0.65,
         reason: `From ${b.source}; ${b.sources_agree_country} of ${b.sources_count} databases agree on the country and ${b.sources_agree_city} on the city. Others: ${b.other_readings}.`,
       };
+    case "/dns":
+      return {
+        answer: b.has_record
+          ? `Yes: the DNS ${b.record_type} lookup for ${b.name} returned ${b.record_count} record(s): ${String(b.records).slice(0, 160).replace(/\.(?= \||$)/g, "")}.`
+          : `No: the DNS ${b.record_type} lookup for ${b.name} returned no records (${b.dns_status}).`,
+        confidence: b.resolvers >= 2 && b.resolvers_agree ? 0.97 : b.resolvers >= 2 ? 0.8 : 0.75,
+        reason: `Asked ${b.resolver_names} DNS over HTTPS (${b.resolvers} answered${b.resolvers_agree ? ", same result" : ", results differed, so a resolver that returned records was preferred"}); status ${b.dns_status}${b.ttl !== null ? `, TTL ${b.ttl} s` : ""}.`,
+      };
+    case "/ssl":
+      if (b.error)
+        return { answer: `No: no certificate could be read from ${b.host}:443 (${b.error}).`, confidence: 0.7, reason: "A live TLS handshake did not complete, so there is no certificate to call valid." };
+      return {
+        answer: b.certificate_valid
+          ? `Yes: the TLS certificate for ${b.host} is valid and trusted, issued by ${b.issuer}, expires ${b.valid_to} (${b.days_left} days left), and the host name matches.`
+          : `No: the TLS certificate for ${b.host} is not valid: ${String(b.verdict).replace(/_/g, " ")}${b.chain_error && b.verdict === "untrusted_chain" ? ` (${b.chain_error})` : ""}.`,
+        confidence: 0.95,
+        reason: `A live TLS handshake (${b.tls_protocol}) checked the chain against Node's trusted roots (${b.trusted_chain ? "trusted" : "not trusted"}), the validity window (${b.valid_from} to ${b.valid_to}) and the host name (${b.hostname_match ? "matches" : "does not match"}).`,
+      };
+    case "/threat": {
+      const kind = String(b.indicator_type).replace("_", " ");
+      return {
+        answer: b.malicious
+          ? `Yes: ${b.indicator} (${kind}) is reported as malicious by ${b.detections} of ${b.sources_count} sources: ${b.flagged_by}.`
+          : `No: ${b.indicator} (${kind}) is not listed by any of the ${b.sources_count} sources checked.`,
+        confidence: b.malicious ? (b.detections >= 2 ? 0.95 : 0.85) : b.indicator_type === "file_hash" ? 0.6 : Math.min(0.8, 0.5 + 0.06 * (b.sources_count as number)),
+        reason: `Checked ${b.sources_checked}. Absence from public feeds is not proof an indicator is safe.`,
+      };
+    }
     default:
       return { answer: "", confidence: 0, reason: "" };
   }

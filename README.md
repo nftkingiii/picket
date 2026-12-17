@@ -1,6 +1,6 @@
 # Picket
 
-A Telegraph miner for security checks. It serves five canonical intents from free, keyless public sources and names every source that flagged a target.
+A Telegraph miner for security checks. It serves eight canonical intents from free, keyless public sources and names every source that flagged a target.
 
 | Endpoint | Intent | Scored field | Sources |
 |---|---|---|---|
@@ -9,6 +9,9 @@ A Telegraph miner for security checks. It serves five canonical intents from fre
 | `/url-scan?url=` | URL_SCAN_VERDICT | `safe` | The same five sources for every host on the redirect chain, plus a live fetch with TLS validation |
 | `/email-security?domain=&record_type=` | EMAIL_SECURITY_GENERAL | `lookup_ok` | Google and Cloudflare DNS-over-HTTPS |
 | `/ip-geolocation?ip=` | IP_GEOLOCATION_GENERAL | `latitude` | ip-api.com (primary), ipinfo.io, ipwho.is |
+| `/dns?name=&record_type=` | DNS_RECORD_LOOKUP_GENERAL | `has_record` | Google and Cloudflare DNS-over-HTTPS |
+| `/ssl?host=` | SSL_VERIFICATION_CERT | `certificate_valid` | A live TLS handshake from this server (`node:tls`) |
+| `/threat?indicator=` | THREAT_INTELLIGENCE_INDICATOR | `malicious` | IPv4: Feodo Tracker, Spamhaus DROP, Emerging Threats, CINS Army, IPsum; domains and URLs: the URL sources; hashes: CIRCL and Cymru |
 
 Every 200 reply also carries `answer`, `confidence` and `reason`. Errors are 4xx/5xx with an `error` code and never a guess.
 
@@ -28,12 +31,17 @@ Every 200 reply also carries `answer`, `confidence` and `reason`. Errors are 4xx
 - **Geolocation:** ip-api.com is the reading. The other two databases are reported beside it with the number that agree on the country and city.
   - Known anycast resolvers (8.8.8.8, 1.1.1.1, 9.9.9.9…) are marked and given lower confidence.
   - Private, reserved and documentation ranges are refused.
+- **DNS lookup:** `has_record` is true when a resolver returns at least one record of the asked type; a CNAME in the answer does not count as an A record. If the resolvers differ, the one that returned records wins and confidence drops. An IP with PTR is looked up by its reverse name; an IP with any other type is refused.
+- **SSL:** a real handshake on port 443 to an address that was checked first. `certificate_valid` needs a trusted chain, a date window that includes now and a matching host name; the verdict says which failed (expired, not_yet_valid, hostname_mismatch, untrusted_chain). A host that does not resolve or refuses the connection is `certificate_valid:false` with an `error`. Private, loopback and link-local hosts (the same list the URL scan uses) are refused with a 400 and never contacted.
+- **Threat indicator:** `malicious` is true when at least one source lists it. IPv4, domain, URL and hash are covered; IPv6, CVE ids and actor names are refused, because no keyless feed answers them. IPsum only counts an address listed on three or more of its blocklists. Absence from the feeds is reported as `malicious:false` with confidence capped at 0.8.
 
 ## Sources tried and not used
 
 - URLhaus and MalwareBazaar (abuse.ch): need an Auth-Key since 21 Oct 2026.
 - Spamhaus DBL: refuses public resolvers.
 - Quad9: did not block known test domains from here.
+- ThreatFox and SSL Blacklist (abuse.ch): need an Auth-Key. Binary Defense banlist redirects away.
+- Tor exit list at check.torproject.org: bulk list URL is gone; IPsum already carries the big exit relays.
 
 ## Live checks run locally (17 Dec 2026)
 
@@ -52,12 +60,24 @@ Every 200 reply also carries `answer`, `confidence` and `reason`. Errors are 4xx
 | A domain that does not exist | NXDOMAIN, lookup_ok false |
 | 8.8.8.8 | Ashburn, VA (39.03, -77.5), anycast |
 | Facebook IPv6 address | Dublin, all three databases agree |
+| `/dns` example.com A | has_record true, 2 records, both resolvers agree |
+| `/dns` gmail.com MX | has_record true, 5 records |
+| `/dns` a name that does not exist, A | has_record false, NOERROR with no answer |
+| `/dns` 8.8.8.8 PTR | has_record true, dns.google |
+| `/ssl` google.com, github.com | valid, TLSv1.3, 66 and 41 days left |
+| `/ssl` expired.badssl.com | invalid, verdict expired, CERT_HAS_EXPIRED |
+| `/ssl` self-signed.badssl.com | invalid, untrusted_chain, DEPTH_ZERO_SELF_SIGNED_CERT |
+| `/ssl` wrong.host.badssl.com | invalid, hostname_mismatch |
+| `/ssl` 169.254.169.254 | 400 private_address, never contacted |
+| `/threat` 185.220.101.4 (Tor exit) | malicious, listed by IPsum |
+| `/threat` 8.8.8.8 and 1.1.1.1 | not malicious, 0 of 5 sources |
+| `/threat` malware.wicar.org | malicious, Cloudflare security DNS |
 
 ## Run
 
 ```
 npm install
-npm test        # 14 offline tests
+npm test        # 27 offline tests
 npm start       # PORT=8080 by default
 ```
 

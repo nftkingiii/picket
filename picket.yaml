@@ -13,7 +13,9 @@ description: >
   host on it and validates the TLS certificate, and never connects to private addresses. Email-domain DNS lookups
   (MX, TXT, SPF, DMARC, any record type) ask Google and Cloudflare DNS and report the DNS status, with SPF and DMARC
   posture alongside. IP geolocation reads ip-api.com, with ipinfo.io and ipwho.is beside it and anycast addresses
-  marked. No API keys.
+  marked. DNS record lookups say whether a record exists, TLS checks do a live handshake and report validity, issuer
+  and days left, and threat-indicator checks cover IPs (Feodo Tracker, Spamhaus DROP, Emerging Threats, CINS Army,
+  IPsum), domains and file hashes. No API keys.
 base_url: https://34-9-78-236.sslip.io/picket
 
 rate_limit_per_sec: 2
@@ -122,6 +124,62 @@ endpoints:
             intents: ["*"]
             description: "Public IPv4 or IPv6 address."
 
+  - path: /dns
+    external_path: /dns
+    method: GET
+    description: >
+      DNS_RECORD_LOOKUP_GENERAL. Answers "does this DNS lookup return at least one record" with has_record true when
+      Google or Cloudflare DNS-over-HTTPS returns a record of the asked type (A, AAAA, CNAME, MX, NS, TXT, SOA, CAA,
+      SRV or PTR) and false for NXDOMAIN or an empty answer, plus the records, TTL and DNS status. An IP address with
+      PTR is looked up by its reverse name.
+    intents: [DNS_RECORD_LOOKUP_GENERAL]
+    params:
+      query:
+        required:
+          - name: name
+            type: string
+            intents: ["*"]
+            description: "Domain name (or an IP address for PTR)."
+          - name: record_type
+            type: string
+            intents: ["*"]
+            description: "DNS record type: A, AAAA, CNAME, MX, NS, TXT, SOA, CAA, SRV or PTR."
+
+  - path: /ssl
+    external_path: /ssl
+    method: GET
+    description: >
+      SSL_VERIFICATION_CERT. Answers "is the TLS certificate of this host currently valid and trusted" from a live
+      TLS handshake on port 443: certificate_valid is true only when the chain is trusted, the certificate is inside
+      its validity window and the host name matches. It also gives the issuer, expiry date, days left and the reason
+      when invalid (expired, hostname_mismatch, untrusted_chain). Private addresses are never contacted.
+    intents: [SSL_VERIFICATION_CERT]
+    params:
+      query:
+        required:
+          - name: host
+            type: string
+            intents: ["*"]
+            description: "Hostname (a URL is also accepted)."
+
+  - path: /threat
+    external_path: /threat
+    method: GET
+    description: >
+      THREAT_INTELLIGENCE_INDICATOR. Answers "is this indicator reported as malicious in public threat feeds" with
+      malicious true when at least one feed lists it. IPv4 addresses are checked against Feodo Tracker, Spamhaus DROP,
+      Emerging Threats compromised IPs, CINS Army and IPsum (listed on 3+ blocklists); domains and URLs against
+      OpenPhish, Phishing.Database, CERT Polska, SURBL and Cloudflare security DNS; MD5, SHA-1 and SHA-256 hashes
+      against CIRCL hashlookup and Team Cymru. The flagging sources are named.
+    intents: [THREAT_INTELLIGENCE_INDICATOR]
+    params:
+      query:
+        required:
+          - name: indicator
+            type: string
+            intents: ["*"]
+            description: "IPv4 address, domain, URL or file hash."
+
 input_schema:
   type: object
   properties:
@@ -140,6 +198,12 @@ input_schema:
     ip:
       type: string
       description: IP address.
+    name:
+      type: string
+      description: DNS name.
+    host:
+      type: string
+      description: Hostname for the TLS certificate check.
 
 semantics:
   signal_mapping:
@@ -152,6 +216,9 @@ semantics:
     - URL_SCAN_VERDICT
     - EMAIL_SECURITY_GENERAL
     - IP_GEOLOCATION_GENERAL
+    - DNS_RECORD_LOOKUP_GENERAL
+    - SSL_VERIFICATION_CERT
+    - THREAT_INTELLIGENCE_INDICATOR
 
 intent_mapping:
   MALWARE_DETECTION_HASH:
@@ -193,3 +260,22 @@ intent_mapping:
       latitude: { path: latitude }
       longitude: { path: longitude }
       isp: { path: isp }
+  DNS_RECORD_LOOKUP_GENERAL:
+    endpoint: /dns
+    input:
+      name: { from: name }
+      record_type: { from: record_type }
+    output:
+      has_record: { path: has_record }
+  SSL_VERIFICATION_CERT:
+    endpoint: /ssl
+    input:
+      host: { from: host }
+    output:
+      certificate_valid: { path: certificate_valid }
+  THREAT_INTELLIGENCE_INDICATOR:
+    endpoint: /threat
+    input:
+      indicator: { from: indicator }
+    output:
+      malicious: { path: malicious }
