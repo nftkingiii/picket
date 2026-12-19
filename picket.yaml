@@ -16,7 +16,7 @@ description: >
   marked. DNS record lookups say whether a record exists, TLS checks do a live handshake and report validity, issuer
   and days left, and threat-indicator checks cover IPs (Feodo Tracker, Spamhaus DROP, Emerging Threats, CINS Army,
   IPsum), domains and file hashes. No API keys.
-base_url: https://34-9-78-236.sslip.io/picket
+base_url: https://picket.up.railway.app
 
 rate_limit_per_sec: 2
 cache_ttl_sec: 0
@@ -24,7 +24,7 @@ circuit_threshold: 5
 circuit_cooldown_seconds: 30
 
 docs:
-  website: https://34-9-78-236.sslip.io/picket/health
+  website: https://picket.up.railway.app/health
 
 limitations:
   - code: MAX_PARAM_LENGTH
