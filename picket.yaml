@@ -36,7 +36,7 @@ limitations:
   - code: HASH_TYPES
     message: file hashes must be MD5, SHA-1 or SHA-256 in hex; anything else returns 400 not_a_file_hash.
   - code: PUBLIC_TARGETS_ONLY
-    message: private, loopback and reserved IP addresses and hosts are refused for geolocation and are never fetched by the URL scan.
+    message: private, loopback and reserved IP addresses get a normal answer saying they have no location, and are never fetched by the URL scan.
 
 endpoints:
   - path: /malware
@@ -168,8 +168,9 @@ endpoints:
     description: >
       THREAT_INTELLIGENCE_INDICATOR. Answers "is this indicator reported as malicious in public threat feeds" with
       malicious true when at least one feed lists it. IPv4 addresses are checked against Feodo Tracker, Spamhaus DROP,
-      Emerging Threats compromised IPs, CINS Army and IPsum (listed on 3+ blocklists); domains and URLs against
-      OpenPhish, Phishing.Database, CERT Polska, SURBL and Cloudflare security DNS; MD5, SHA-1 and SHA-256 hashes
+      Emerging Threats compromised IPs, CINS Army, FireHOL level 1, blocklist.de, the Tor exit list and IPsum (listed
+      on 3+ blocklists); domains and URLs against OpenPhish, Phishing.Database, the URLhaus mirror, CERT Polska, SURBL
+      and Cloudflare security DNS; CVE ids against the CISA Known Exploited Vulnerabilities catalog; MD5, SHA-1 and SHA-256 hashes
       against CIRCL hashlookup and Team Cymru. The flagging sources are named.
     intents: [THREAT_INTELLIGENCE_INDICATOR]
     params:

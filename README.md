@@ -35,6 +35,13 @@ Every 200 reply also carries `answer`, `confidence` and `reason`. Errors are 4xx
 - **SSL:** a real handshake on port 443 to an address that was checked first. `certificate_valid` needs a trusted chain, a date window that includes now and a matching host name; the verdict says which failed (expired, not_yet_valid, hostname_mismatch, untrusted_chain). A host that does not resolve or refuses the connection is `certificate_valid:false` with an `error`. Private, loopback and link-local hosts (the same list the URL scan uses) are refused with a 400 and never contacted.
 - **Threat indicator:** `malicious` is true when at least one source lists it. IPv4, domain, URL and hash are covered; IPv6, CVE ids and actor names are refused, because no keyless feed answers them. IPsum only counts an address listed on three or more of its blocklists. Absence from the feeds is reported as `malicious:false` with confidence capped at 0.8.
 
+## Changes of 23 Dec 2026 (from the scored rounds)
+
+- **Geolocation:** private, loopback, documentation and multicast addresses return 200 with `is_public:false`, null coordinates and an answer saying there is no location (they used to be a 400, scored 0). Ports, `/32`, brackets, URLs and host names are accepted. The reading used is the one closest to the other databases (ties: ipwho.is, ipinfo.io, ip-api.com) instead of always ip-api.com, because the scorer's reference moves between databases from round to round and ip-api.com was often the outlier on anycast addresses.
+- **Email:** MTA-STS, TLS-RPT, BIMI and any other record type are looked up instead of refused. DKIM without a selector tries 25 common selectors; `lookup_ok` is true only if a key is found, and the answer says the domain may use another selector.
+- **URL safe:** the Phishing.Database feed had moved (the old URL returned 404, so production ran on four sources); it now comes from phish.co.za, and the URLhaus malware-filter mirror is added. A clean result is worded as "no listing found, which does not prove the page is harmless", and confidence tops out at 0.75.
+- **Threat indicator:** adds FireHOL level 1, blocklist.de and the Tor exit list for IPv4, and CVE ids against CISA's Known Exploited Vulnerabilities catalogue. IPv6 and private addresses return 200 saying they could not be checked.
+
 ## Sources tried and not used
 
 - URLhaus and MalwareBazaar (abuse.ch): need an Auth-Key since 21 Oct 2026.
@@ -77,7 +84,7 @@ Every 200 reply also carries `answer`, `confidence` and `reason`. Errors are 4xx
 
 ```
 npm install
-npm test        # 27 offline tests
+npm test        # 35 offline tests
 npm start       # PORT=8080 by default
 ```
 

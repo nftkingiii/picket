@@ -13,7 +13,7 @@ const EICARMD5 = "44d88612fea8a8f36de82e1278abb02f";
 
 const FEEDS: Route[] = [
   [/openphish/, () => text("https://evil-login.example-phish.com/a\nhttps://docs.google.com/forms/d/BADFORM/viewform\n")],
-  [/Phishing\.Database/, () => text("bad-domain.test\nsub.listed-parent.test\n")],
+  [/phish\.co\.za/, () => text("bad-domain.test\nsub.listed-parent.test\n")],
   [/hole\.cert\.pl/, () => text("certpl-bad.test\n")],
 ];
 
@@ -169,27 +169,25 @@ test("email-security: DMARC is the TXT record at _dmarc.<domain>; an unknown typ
   assert.equal(r.body.query_name, "_dmarc.example.com");
   assert.equal(r.body.dmarc_policy, "reject");
   assert.equal(r.body.records, "v=DMARC1; p=reject");
-  assert.equal((await app("/email-security", q("domain=example.com&record_type=BOGUS"))).status, 400);
+  assert.equal((await app("/email-security", q("domain=example.com&record_type=NOT%20A%20TYPE!"))).status, 400);
 });
 
-test("ip-geolocation reads ip-api.com first and falls back when it is down", async () => {
+test("ip-geolocation takes the reading closest to the other databases and falls back when one is down", async () => {
   const ipinfo: Route = [/ipinfo\.io/, () => json({ country: "GB", city: "London", region: "England", loc: "51.5085,-0.1257", org: "AS20712 Andrews & Arnold Ltd" })];
   const ipwho: Route = [/ipwho\.is/, () => json({ success: true, country: "United Kingdom", country_code: "GB", city: "London", region: "England", latitude: 51.5, longitude: -0.12 })];
-  const both = mkApp([[/ip-api\.com/, () => json({ status: "success", country: "United Kingdom", countryCode: "GB", regionName: "England", city: "London", lat: 51.5074, lon: -0.1278, isp: "AAISP", as: "AS20712" })], ipinfo, ipwho]);
+  const apiRoute: Route = [/ip-api\.com/, () => json({ status: "success", country: "United Kingdom", countryCode: "GB", regionName: "England", city: "London", lat: 51.5074, lon: -0.1278, isp: "AAISP", as: "AS20712" })];
+  const both = mkApp([apiRoute, ipinfo, ipwho]);
   const r = await both("/ip-geolocation", q("ip=81.2.69.142"));
-  assert.equal(r.body.latitude, 51.5074);
-  assert.equal(r.body.source, "ip-api.com");
+  assert.ok(Math.abs((r.body.latitude as number) - 51.5) < 0.01);
   assert.equal(r.body.sources_agree_city, 3);
   const down = mkApp([[/ip-api\.com/, () => json({}, 429)], ipinfo, ipwho]);
   const d = await down("/ip-geolocation", q("ip=81.2.69.142"));
-  assert.equal(d.body.source, "ipinfo.io");
-  assert.equal(d.body.latitude, 51.5085);
+  assert.equal(d.body.sources_count, 2);
+  assert.ok(Math.abs((d.body.latitude as number) - 51.5) < 0.01);
 });
 
-test("ip-geolocation refuses private and malformed addresses", async () => {
+test("ip-geolocation: malformed addresses are still refused", async () => {
   const app = mkApp([]);
-  assert.equal((await app("/ip-geolocation", q("ip=10.1.2.3"))).body.error, "not_a_public_ip");
-  assert.equal((await app("/ip-geolocation", q("ip=fd00::1"))).body.error, "not_a_public_ip");
   assert.equal((await app("/ip-geolocation", q("ip=999.1.1.1"))).body.error, "invalid_ip");
 });
 

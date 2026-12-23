@@ -160,7 +160,7 @@ export function createUrl(ctx: Ctx, feeds: Feeds) {
       summary:
         flagged.length > 0
           ? `${r.host} is flagged by ${flagged.length} of ${r.checks.length} threat sources: ${flagged.map((c) => c.source).join(", ")}.`
-          : `${r.host} is on none of the ${r.checks.length} threat sources checked (${r.checks.map((c) => c.source).join(", ")}).`,
+          : `${r.host} is not flagged by any of the ${r.checks.length} sources checked (${r.checks.map((c) => c.source).join(", ")}). No listing found, which does not prove the page is harmless.`,
       checked_at: iso(ctx.now()),
     };
     cache.set(key, body);

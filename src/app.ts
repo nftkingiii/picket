@@ -6,7 +6,7 @@ import { createFeeds } from "./feeds.ts";
 import { createGeo } from "./geo.ts";
 import { createHash } from "./hash.ts";
 import { createSsl, type Probe, type Resolve } from "./ssl.ts";
-import { createIpFeeds, createThreat } from "./threat.ts";
+import { createIpFeeds, createKev, createThreat } from "./threat.ts";
 import { createUrl } from "./url.ts";
 
 export const defaultCtx = (): Ctx => ({
@@ -24,11 +24,12 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
   const hash = createHash(ctx);
   const url = createUrl(ctx, feeds);
   const email = createEmail(ctx);
-  const geo = createGeo(ctx);
+  const geo = createGeo(ctx, deps.resolve);
   const dns = createDns(ctx);
   const ssl = createSsl(ctx, deps.resolve, deps.probe);
   const ipFeeds = createIpFeeds(ctx);
-  const threat = createThreat(ctx, { ipFeeds, hash, urlSafe: url.safe });
+  const kev = createKev(ctx);
+  const threat = createThreat(ctx, { ipFeeds, kev, hash, urlSafe: url.safe });
   const p = (q: URLSearchParams, ...ks: string[]): string => ks.map((k) => q.get(k)).find((v) => v) ?? "";
 
   const routes: Record<string, (q: URLSearchParams) => Promise<Record<string, unknown>>> = {
@@ -57,5 +58,5 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
       return { status: 502, body: { error: "upstream_failure" } };
     }
   }
-  return Object.assign(handle, { feeds, ipFeeds });
+  return Object.assign(handle, { feeds, ipFeeds, kev });
 }

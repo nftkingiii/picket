@@ -12,7 +12,7 @@ const NOW = Date.parse("2026-12-17T12:00:00Z");
 
 const FEEDS: Route[] = [
   [/openphish/, () => text("https://evil-login.example-phish.com/a\n")],
-  [/Phishing\.Database/, () => text("bad-domain.test\n")],
+  [/phish\.co\.za/, () => text("bad-domain.test\n")],
   [/hole\.cert\.pl/, () => text("certpl-bad.test\n")],
   [/feodotracker/, () => text("# Feodo\n203.0.113.50\n")],
   [/spamhaus\.org\/drop/, () => text('{"cidr":"198.51.100.0/24","sblid":"SBL1","rir":"arin"}\n{"type":"metadata","timestamp":1}\n')],
@@ -187,11 +187,8 @@ test("threat: a clean IP is not malicious; IPsum only counts addresses on three 
   assert.equal((await app("/threat", q("indicator=192.0.2.78"))).body.malicious, true, "5 blocklists");
 });
 
-test("threat: IPv6, private addresses, CVE ids and nonsense are refused; no feeds at all is a 502", async () => {
+test("threat: actor names and nonsense are refused; no feeds at all is a 502", async () => {
   const app = mkApp([]);
-  assert.equal((await app("/threat", q("indicator=2606:4700::1111"))).body.error, "ipv6_not_covered");
-  assert.equal((await app("/threat", q("indicator=10.1.2.3"))).body.error, "not_a_public_ip");
-  assert.equal((await app("/threat", q("indicator=CVE-2024-3094"))).body.error, "unsupported_indicator");
   assert.equal((await app("/threat", q("indicator=APT29"))).body.error, "unsupported_indicator");
   assert.equal((await app("/threat", q(""))).body.error, "missing_indicator");
   const ctx: Ctx = { now: () => NOW, timeoutMs: 1000, fetch: async () => { throw new Error("offline"); } };

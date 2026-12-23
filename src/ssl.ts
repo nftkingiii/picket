@@ -16,7 +16,7 @@ export interface CertProbe {
 export type Resolve = (host: string) => Promise<string[]>;
 export type Probe = (host: string, address: string, timeoutMs: number) => Promise<CertProbe>;
 
-const realResolve: Resolve = async (host) => (await dnsLookup(host, { all: true })).map((a) => a.address);
+export const realResolve: Resolve = async (host) => (await dnsLookup(host, { all: true })).map((a) => a.address);
 
 /** Real handshake to one pinned address with the host as SNI. The chain is checked by Node; a bad one is reported, not refused. */
 const realProbe: Probe = (host, address, timeoutMs) =>
