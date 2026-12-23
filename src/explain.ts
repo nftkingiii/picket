@@ -74,6 +74,12 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
           confidence: 0.3,
           reason: `Checked ${b.sources_checked}.`,
         };
+      if (b.detail === "unsupported_indicator")
+        return {
+          answer: `Not assessed: "${b.indicator}" is not an IP address, domain, URL, file hash or CVE id, so no feed could be asked and no verdict is given.`,
+          confidence: 0.1,
+          reason: `Checked ${b.sources_checked}.`,
+        };
       if (b.indicator_type === "cve")
         return {
           answer: b.malicious ? `Yes: ${b.indicator} is in the CISA Known Exploited Vulnerabilities catalog, so it is reported as actively exploited.` : `No: ${b.indicator} is not in the CISA Known Exploited Vulnerabilities catalog. That means no known exploitation is recorded there, not that it is harmless.`,

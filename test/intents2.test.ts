@@ -189,7 +189,10 @@ test("threat: a clean IP is not malicious; IPsum only counts addresses on three 
 
 test("threat: actor names and nonsense are refused; no feeds at all is a 502", async () => {
   const app = mkApp([]);
-  assert.equal((await app("/threat", q("indicator=APT29"))).body.error, "unsupported_indicator");
+  const actor = await app("/threat", q("indicator=APT29"));
+  assert.equal(actor.status, 200);
+  assert.equal(actor.body.malicious, null); // never a clean verdict for something that was not checked
+  assert.match(String(actor.body.answer), /^Not assessed/);
   assert.equal((await app("/threat", q(""))).body.error, "missing_indicator");
   const ctx: Ctx = { now: () => NOW, timeoutMs: 1000, fetch: async () => { throw new Error("offline"); } };
   assert.equal((await createApp(ctx)("/threat", q("indicator=203.0.113.50"))).body.error, "sources_unavailable");

@@ -173,7 +173,8 @@ export function createThreat(
         indicator, indicator_type: /\//.test(indicator.replace(/^[a-z]+:\/\//i, "")) ? "url" : "domain", malicious: (r.detections as number) > 0,
         detections: r.detections, sources_count: r.sources_count, flagged_by: r.flagged_by, sources_checked: r.sources_checked, detail: r.verdict,
       };
-    } else throw new HttpError(400, "unsupported_indicator", { hint: "IPv4, domain, URL, file hash or CVE id; actor names have no keyless feed" });
+    } else
+      return { indicator, indicator_type: "unsupported", malicious: null, detections: 0, sources_count: 0, flagged_by: "none", sources_checked: "none (the free feeds used here list IPv4 addresses, domains, URLs, file hashes and CVE ids, not actor or technique names)", detail: "unsupported_indicator", checked_at: iso(ctx.now()) };
     body.checked_at = iso(ctx.now());
     cache.set(indicator.toLowerCase(), body);
     return body;
