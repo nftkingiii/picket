@@ -206,6 +206,173 @@ input_schema:
       type: string
       description: Hostname for the TLS certificate check.
 
+output_schema:
+  type: object
+  description: Fields depend on the endpoint called; a field that does not apply is left out.
+  properties:
+    hash:
+      type: string
+    hash_type:
+      type: string
+    malicious:
+      type: boolean
+    verdict:
+      type: string
+    detections:
+      type: number
+    flagged_by:
+      type: string
+    sources_checked:
+      type: string
+    sources_count:
+      type: number
+    av_detection_pct:
+      type: number
+    registry_last_seen:
+      type: string
+    file_name:
+      type: string
+    known_file:
+      type: boolean
+    checked_at:
+      type: string
+    answer:
+      type: string
+    confidence:
+      type: number
+    reason:
+      type: string
+    url:
+      type: string
+    host:
+      type: string
+    domain_resolves:
+      type: boolean
+    summary:
+      type: string
+    final_url:
+      type: string
+    safe:
+      type: boolean
+    redirects:
+      type: number
+    http_status:
+      type: number
+    https:
+      type: boolean
+    fetch_error:
+      description: null when not available
+    unsafe_reasons:
+      type: string
+    domain:
+      type: string
+    record_type:
+      type: string
+    query_name:
+      type: string
+    query_type:
+      type: string
+    lookup_ok:
+      type: boolean
+    dns_status:
+      type: string
+    rcode:
+      type: number
+    dkim_selectors_checked:
+      description: null when not available
+    dkim_selectors_found:
+      description: null when not available
+    records:
+      type: string
+    record_count:
+      type: number
+    resolvers:
+      type: number
+    resolvers_agree:
+      type: boolean
+    mx:
+      type: string
+    spf:
+      type: string
+    spf_all:
+      type: string
+    dmarc:
+      type: string
+    dmarc_policy:
+      type: string
+    ip:
+      type: string
+    country:
+      description: string, or null when not available
+    country_code:
+      description: string, or null when not available
+    region:
+      description: string, or null when not available
+    city:
+      description: string, or null when not available
+    latitude:
+      description: number, or null when not available
+    longitude:
+      description: number, or null when not available
+    isp:
+      description: string, or null when not available
+    source:
+      type: string
+    sources_agree_country:
+      type: number
+    sources_agree_city:
+      type: number
+    other_readings:
+      type: string
+    is_public:
+      type: boolean
+    resolved_from:
+      description: null when not available
+    anycast:
+      type: boolean
+    name:
+      type: string
+    has_record:
+      type: boolean
+    ttl:
+      description: number, or null when not available
+    resolver_names:
+      type: string
+    port:
+      type: number
+    certificate_valid:
+      type: boolean
+    hostname_match:
+      description: boolean, or null when not available
+    trusted_chain:
+      description: boolean, or null when not available
+    chain_error:
+      description: null when not available
+    expired:
+      description: boolean, or null when not available
+    days_left:
+      description: number, or null when not available
+    issuer:
+      description: string, or null when not available
+    issuer_cn:
+      type: string
+    subject:
+      description: string, or null when not available
+    valid_from:
+      description: string, or null when not available
+    valid_to:
+      description: string, or null when not available
+    tls_protocol:
+      description: string, or null when not available
+    error:
+      description: string, or null when not available
+    indicator:
+      type: string
+    indicator_type:
+      type: string
+    detail:
+      type: string
+
 semantics:
   signal_mapping:
     label_field: answer
