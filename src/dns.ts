@@ -2,7 +2,16 @@ import { isIP } from "node:net";
 import { HttpError, iso, TtlCache, type Ctx } from "./core.ts";
 import { doh, RCODE, type DohAnswer } from "./doh.ts";
 
-export const DNS_TYPES: Record<string, number> = { A: 1, NS: 2, CNAME: 5, SOA: 6, PTR: 12, MX: 15, TXT: 16, AAAA: 28, SRV: 33, CAA: 257 };
+export const DNS_TYPES: Record<string, number> = { A: 1, NS: 2, CNAME: 5, SOA: 6, PTR: 12, MX: 15, TXT: 16, AAAA: 28, SRV: 33, NAPTR: 35, DS: 43, SSHFP: 44, DNSKEY: 48, TLSA: 52, SVCB: 64, HTTPS: 65, CAA: 257 };
+
+/** Records people ask for by purpose. They are published as TXT records, at a fixed name and with a fixed opening. */
+const TXT_POLICIES: Record<string, { prefix: string; starts: string }> = {
+  SPF: { prefix: "", starts: "v=spf1" },
+  DMARC: { prefix: "_dmarc.", starts: "v=dmarc1" },
+  "MTA-STS": { prefix: "_mta-sts.", starts: "v=stsv1" },
+  "TLS-RPT": { prefix: "_smtp._tls.", starts: "v=tlsrptv1" },
+  BIMI: { prefix: "default._bimi.", starts: "v=bimi1" },
+};
 
 /** A name to look up. An IP address is turned into its reverse (in-addr.arpa / ip6.arpa) name for PTR. */
 export function dnsName(raw: string, type: string): string {
@@ -31,10 +40,13 @@ const unq = (s: string) => s.replace(/^"|"$/g, "").replace(/"\s*"/g, "");
 export function createDns(ctx: Ctx) {
   const cache = new TtlCache<Record<string, unknown>>(60_000, ctx.now);
   return async function lookup(rawName: string, rawType: string): Promise<Record<string, unknown>> {
-    const type = (rawType.trim() || "A").toUpperCase();
+    const asked = (rawType.trim() || "A").toUpperCase().replace(/\s+RECORDS?$/, "").replace(/^(MTA|TLS)[_\s]?(STS|RPT)$/, "$1-$2").replace(/^IPV4$/, "A").replace(/^IPV6$/, "AAAA");
+    const policy = TXT_POLICIES[asked];
+    const type = policy ? "TXT" : asked;
     if (!(type in DNS_TYPES)) throw new HttpError(400, "unsupported_record_type", { supported: Object.keys(DNS_TYPES).join(",") });
-    const name = dnsName(rawName, type);
-    const key = `${name}|${type}`;
+    const plain = dnsName(rawName, type);
+    const name = policy && !plain.startsWith(policy.prefix) ? policy.prefix + plain : plain;
+    const key = `${name}|${asked}`;
     const hit = cache.get(key);
     if (hit) return hit;
     const [g, c] = await Promise.allSettled([doh(ctx, "google", name, type), doh(ctx, "cloudflare", name, type)]);
@@ -44,7 +56,7 @@ export function createDns(ctx: Ctx) {
     ].flatMap((x) => (x.r.status === "fulfilled" ? [{ resolver: x.resolver, a: x.r.value as DohAnswer }] : []));
     if (views.length === 0) throw new HttpError(502, "sources_unavailable");
     const want = DNS_TYPES[type];
-    const recs = (a: DohAnswer) => (a.Answer ?? []).filter((x) => x.type === want);
+    const recs = (a: DohAnswer) => (a.Answer ?? []).filter((x) => x.type === want && (!policy || unq(x.data).toLowerCase().startsWith(policy.starts)));
     // a resolver with records settles the question; otherwise prefer a definite NOERROR/NXDOMAIN over SERVFAIL and the like
     const withRecords = views.filter((v) => v.a.Status === 0 && recs(v.a).length > 0);
     const definite = views.filter((v) => v.a.Status === 0 || v.a.Status === 3);
@@ -53,7 +65,7 @@ export function createDns(ctx: Ctx) {
     const statuses = new Set(views.map((v) => `${v.a.Status}:${recs(v.a).length > 0}`));
     const body: Record<string, unknown> = {
       name,
-      record_type: type,
+      record_type: asked,
       has_record: records.length > 0,
       record_count: records.length,
       records: records.join(" | "),

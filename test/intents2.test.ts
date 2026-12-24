@@ -84,7 +84,7 @@ test("dns: PTR for an IP asks the reverse name; bad type, bad name and an IP for
   assert.equal(r.body.has_record, true);
   assert.ok(calls.some((c) => c.includes("name=8.8.8.8.in-addr.arpa")), "reversed name");
   assert.equal(r.body.name, "8.8.8.8.in-addr.arpa");
-  assert.equal((await app("/dns", q("name=example.com&record_type=DNSKEY"))).body.error, "unsupported_record_type");
+  assert.equal((await app("/dns", q("name=example.com&record_type=NOTATYPE"))).body.error, "unsupported_record_type");
   assert.equal((await app("/dns", q("name=bad%20name&record_type=A"))).body.error, "invalid_name");
   assert.equal((await app("/dns", q("name=8.8.8.8&record_type=A"))).body.error, "ip_needs_ptr");
   assert.equal((await app("/dns", q("record_type=A"))).body.error, "missing_name");
@@ -234,4 +234,18 @@ test("every new 200 reply carries answer, confidence and reason with nothing und
     assert.ok((r.body.confidence as number) > 0 && (r.body.confidence as number) <= 1, p);
     assert.ok(!JSON.stringify(r.body).includes("undefined"), p);
   }
+});
+
+test("dns: SPF and DMARC are read from the TXT records they are published as, and only the matching record counts", async () => {
+  const calls: string[] = [];
+  const app = mkApp([[/dns\.google|cloudflare-dns\.com/, () => dns(0, [{ type: 16, data: '"v=spf1 -all"' }, { type: 16, data: '"site-verification=abc"' }])]], {}, calls);
+  const spf = await app("/dns", q("name=example.com&record_type=SPF"));
+  assert.equal(spf.status, 200);
+  assert.equal(spf.body.has_record, true);
+  assert.equal(spf.body.record_count, 1);
+  assert.equal(spf.body.records, "v=spf1 -all");
+  const dmarc = await app("/dns", q("name=example.com&record_type=dmarc"));
+  assert.equal(dmarc.body.name, "_dmarc.example.com");
+  assert.equal(dmarc.body.has_record, false);
+  assert.ok(calls.some((c) => c.includes("name=_dmarc.example.com")));
 });

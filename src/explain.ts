@@ -55,7 +55,7 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
           ? `Yes: the DNS ${b.record_type} lookup for ${b.name} returned ${b.record_count} record(s): ${String(b.records).slice(0, 160).replace(/\.(?= \||$)/g, "")}.`
           : `No: the DNS ${b.record_type} lookup for ${b.name} returned no records (${b.dns_status}).`,
         confidence: b.resolvers >= 2 && b.resolvers_agree ? 0.97 : b.resolvers >= 2 ? 0.8 : 0.75,
-        reason: `Asked ${b.resolver_names} DNS over HTTPS (${b.resolvers} answered${b.resolvers_agree ? ", same result" : ", results differed, so a resolver that returned records was preferred"}); status ${b.dns_status}${b.ttl !== null ? `, TTL ${b.ttl} s` : ""}.`,
+        reason: `Asked ${b.resolver_names} DNS over HTTPS (${b.resolvers} answered${b.resolvers_agree ? ", same result" : ", results differed, so a resolver that returned records was preferred"}); status ${b.dns_status}${["SPF", "DMARC", "MTA-STS", "TLS-RPT", "BIMI"].includes(String(b.record_type)) ? `; ${b.record_type} is published as a TXT record, so the TXT records at ${b.name} were read` : ""}${b.ttl !== null ? `, TTL ${b.ttl} s` : ""}.`,
       };
     case "/ssl":
       if (b.error)
