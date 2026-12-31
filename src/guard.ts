@@ -17,6 +17,7 @@ export function blockedAddress(raw: string): boolean {
   if (isIP(ip) === 4) {
     const [a, b, c] = ip.split(".").map(Number) as [number, number, number];
     return (
+      ip === "168.63.129.16" || // Azure's own host service: looks public, but only machines inside Azure reach it
       a === 0 || a === 10 || a === 127 || a >= 224 ||
       (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
       (a === 100 && b >= 64 && b <= 127) || (a === 192 && b === 0 && (c === 0 || c === 2)) ||
