@@ -71,6 +71,33 @@ export function scanCode(src: string): { findings: Finding[]; lines: number } {
 const ECO: Record<string, string> = { npm: "npm", node: "npm", pypi: "PyPI", pip: "PyPI", python: "PyPI", go: "Go", golang: "Go", maven: "Maven", cargo: "crates.io", crates: "crates.io", "crates.io": "crates.io", gem: "RubyGems", rubygems: "RubyGems", nuget: "NuGet", composer: "Packagist", packagist: "Packagist" };
 export interface Dep { ecosystem: string; name: string; version: string; range: boolean }
 
+/** name==1.2 or name@1.2, standing on its own (not part of a URL, a path or an email address). */
+const PIN = /(?<![\w@./:=-])(@?[A-Za-z][\w.-]*(?:\/[\w.-]+)*)(?:\[[\w,-]+\])?\s*(===?|@)\s*(v?\d[\w.+-]*)(?![\w@/])/g;
+
+/** What reads like a package but was not checked: no version, a version nobody can pin, or a name and version written as prose. */
+export function uncheckedDeps(src: string, deps: Dep[]): string[] {
+  const known = new Set(deps.map((d) => d.name.toLowerCase()));
+  const out = new Set<string>();
+  const t = src.trim();
+  const add = (n: string) => { if (!known.has(n.toLowerCase())) out.add(n); };
+  if (t.startsWith("{")) {
+    try {
+      const j = JSON.parse(t) as Record<string, unknown>;
+      for (const k of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) if (j[k] && typeof j[k] === "object") Object.keys(j[k] as object).forEach(add);
+      return [...out];
+    } catch { /* not JSON */ }
+  }
+  for (const raw of src.split(/\r?\n/)) {
+    const l = raw.replace(/\s+#.*$/, "").trim();
+    if (!l || l.startsWith("#")) continue;
+    // a bare name in a list that otherwise holds packages
+    if (deps.length) for (const part of l.split(/\s*,\s*/)) { const b = part.match(/^(@?[A-Za-z][\w./-]*)(?:\[[\w,-]+\])?(?:\s*(?:[<>~^!=]=?|@).*)?$/); if (b) add(b[1]!); }
+    // "lodash 4.17.15", "Django version 2.2" in a line that is not code
+    if (!/[(){};]|\bimport\b|\bfunction\b/.test(l)) for (const p of l.matchAll(/(?<![\w@./-])([A-Za-z][\w.-]*)\s+(?:versions?\s+|v)?(\d+\.\d+(?:\.\d+)*)(?![\w%])/gi)) if (!/^(?:version|versions|is|are|at|to|of|and|or|tls|ssl|http|python|node|npm|pip)$/i.test(p[1]!)) add(p[1]!);
+  }
+  return [...out];
+}
+
 export function parseDeps(src: string): Dep[] {
   const deps: Dep[] = [];
   const push = (eco: string, name: string, ver: string) => {
@@ -100,7 +127,9 @@ export function parseDeps(src: string): Dep[] {
     const sepM = rest.match(/^([A-Za-z0-9@._/:-]+?)\s*(===|==|~=|>=|<=|@|=|:|\s)\s*([\^~>=<]*\s*v?\d[\w.+-]*)$/);
     if (sepM && (m || e || /^(?:===|==|~=|>=|<=|@)$/.test(sepM[2]!))) { const sep = sepM[2]!; push(e || guess(sepM[1]!) || (/^(?:===|==|~=|>=|<=)$/.test(sep) ? "PyPI" : "npm"), sepM[1]!, sepM[3]!); continue; }
     m = l.match(/^require\s+([\w./-]+)\s+v?(\d[\w.+-]*)/) ?? l.match(/^\s*([\w./-]+\.[\w./-]+)\s+v(\d[\w.+-]*)/);
-    if (m) push("Go", m[1]!, m[2]!);
+    if (m) { push("Go", m[1]!, m[2]!); continue; }
+    // several pins on one line ("a==1, b==2", "npm install a@1 b@2") or a pin inside a sentence
+    for (const p of l.matchAll(PIN)) push(e || guess(p[1]!) || (p[2] === "@" ? "npm" : "PyPI"), p[1]!, p[3]!.replace(/[.+-]+$/, ""));
   }
   return dedupe(deps);
 }
@@ -178,6 +207,10 @@ export function createSecurityReview(ctx: Ctx, fetchFn = ctx.fetch) {
     if (deps.length === 0 && target.split(/\r?\n/).every((l) => !l.trim() || /^[\w@./:=<>~^*-]+(?:\s+[\w@./:=<>~^*-]+)?$/.test(l.trim())) && codeFindings.length === 0)
       throw new HttpError(400, "version_required", { hint: "dependencies need an exact version, e.g. lodash@4.17.15 or django==2.2; without one nothing can be checked, so no verdict is given" });
 
+    const unchecked = uncheckedDeps(target, deps);
+    if (deps.length === 0 && unchecked.length && codeFindings.length === 0)
+      throw new HttpError(400, "version_required", { not_checked: unchecked.slice(0, 10).map(redactSecrets), hint: "write each dependency with its exact version, e.g. lodash@4.17.15 for npm or django==2.2 for Python; nothing was checked, so no verdict is given" });
+
     let vulnCount = 0;
     const issues: { id: string; sev: number; label: string }[] = [];
     let depLines: string[] = [];
@@ -211,14 +244,14 @@ export function createSecurityReview(ctx: Ctx, fetchFn = ctx.fetch) {
 
     const crit = codeFindings.filter((f) => f.severity === "CRITICAL").length;
     const high = codeFindings.filter((f) => f.severity === "HIGH").length + issues.filter((x) => x.label.match(/^(CVE|GHSA|PYSEC|GO|RUSTSEC|MAL)/) && x.sev >= 3).length;
-    const verdict = crit > 0 || high > 0 ? "Insecure" : vulnCount > 0 ? "Needs changes" : "Secure";
+    const verdict = crit > 0 || high > 0 ? "Insecure" : vulnCount > 0 ? "Needs changes" : unchecked.length ? "Incomplete" : "Secure";
     issues.sort((a, b) => b.sev - a.sev);
     const lineList = codeFindings.sort((a, b) => SEV_RANK[b.severity]! - SEV_RANK[a.severity]! || a.line - b.line);
     return {
       verdict, vulnerability_count: vulnCount, dependency_vulnerabilities: vulnCount - codeFindings.length, code_findings: codeFindings.length,
       critical_or_high: crit + high, issues: [...new Set(issues.map((i) => i.label))].slice(0, 15).join(", ") || "none",
       findings: lineList.slice(0, 25).map((f) => `line ${f.line} ${f.severity} ${f.cwe} ${f.what}: ${f.shown}`).join(" | ") || "none",
-      dependencies_checked: deps.length, dependency_summary: depLines.slice(0, 15).join("; ") || "none", is_manifest: looksManifest, code_lines_scanned: code.lines,
+      dependencies_checked: deps.length, dependencies_not_checked: unchecked.slice(0, 15).map(redactSecrets).join(", ") || "none", dependency_summary: depLines.slice(0, 15).join("; ") || "none", is_manifest: looksManifest, code_lines_scanned: code.lines,
       detail_lookups_missing: gaps, sources_checked: [deps.length ? "OSV.dev" : "", `built-in rule set (${RULES.length} rules)`].filter(Boolean).join(", "),
       scope: "Automated first pass: known-vulnerable dependency versions from OSV.dev and pattern rules for code. It is not a penetration test and finds no logic flaws.",
       checked_at: iso(ctx.now()),

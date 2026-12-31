@@ -364,3 +364,22 @@ test("security review: one retry on a failure, no retry on a client error, and t
   assert.equal(four.status, 502);
   assert.equal(k, 1);
 });
+
+test("security review: every pinned package on a line is checked, and one that was not is never passed off as fine", async () => {
+  const app = mk(osv({ django: ["GHSA-aaaa"], lodash: ["GHSA-aaaa"], requests: [], express: [] }));
+  const ask = async (t: string) => (await get(app, "/security-review", "target=" + encodeURIComponent(t))) as any;
+  for (const [t, n] of [["django==2.2, requests==2.19.0", 2], ["pip install django==2.2 requests==2.19.0", 2], ["npm install lodash@4.17.15 express@4.18.2", 2], ["Is lodash@4.17.15 safe to use?", 1], ["Please review django==2.2.", 1]] as const) {
+    const r = await ask(t);
+    assert.equal(r.body.dependencies_checked, n, t);
+    assert.equal(r.body.verdict, "Insecure", t);
+  }
+  const prose = await ask("Is Django version 2.2 safe?");
+  assert.equal(prose.status, 400);
+  assert.equal(prose.body.error, "version_required");
+  const mixed = await ask("express@4.18.2\nflask");
+  assert.equal(mixed.body.verdict, "Incomplete");
+  assert.match(mixed.body.answer, /Not checked.*flask/);
+  const pkg = await ask(JSON.stringify({ dependencies: { express: "4.18.2", left: "latest" } }));
+  assert.equal(pkg.body.verdict, "Incomplete");
+  assert.equal((await ask("function add(a,b){return a+b}")).body.verdict, "Secure");
+});
