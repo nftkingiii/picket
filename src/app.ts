@@ -6,6 +6,9 @@ import { createFeeds } from "./feeds.ts";
 import { createGeo } from "./geo.ts";
 import { createHash } from "./hash.ts";
 import { createSsl, type Probe, type Resolve } from "./ssl.ts";
+import { createIpReputation } from "./ipreputation.ts";
+import { createLive, type Requester } from "./live.ts";
+import { createVuln } from "./vuln.ts";
 import { createIpFeeds, createKev, createThreat } from "./threat.ts";
 import { createUrl } from "./url.ts";
 
@@ -18,6 +21,7 @@ export const defaultCtx = (): Ctx => ({
 export interface Deps {
   resolve?: Resolve;
   probe?: Probe;
+  request?: Requester;
 }
 
 export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), deps: Deps = {}) {
@@ -29,6 +33,9 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
   const ssl = createSsl(ctx, deps.resolve, deps.probe);
   const ipFeeds = createIpFeeds(ctx);
   const kev = createKev(ctx);
+  const ipRep = createIpReputation(ctx, ipFeeds);
+  const vuln = createVuln(ctx, kev);
+  const live = createLive(ctx, deps.request);
   const threat = createThreat(ctx, { ipFeeds, kev, hash, urlSafe: url.safe });
   const p = (q: URLSearchParams, ...ks: string[]): string => ks.map((k) => q.get(k)).find((v) => v) ?? "";
 
@@ -40,6 +47,10 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
     "/ip-geolocation": (q) => geo(p(q, "ip")),
     "/dns": (q) => dns(p(q, "name", "domain", "host"), p(q, "record_type", "type")),
     "/ssl": (q) => ssl(p(q, "host", "domain", "url")),
+    "/threat-ip": (q) => ipRep(p(q, "ip", "indicator")),
+    "/vuln-triage": (q) => vuln(p(q, "cve_ids", "cve_id", "cve"), p(q, "exposure")),
+    "/uptime": (q) => live.uptime(p(q, "url", "host", "domain")),
+    "/api-health": (q) => live.apiHealth(p(q, "url", "endpoint", "api")),
     "/threat": (q) => threat(p(q, "indicator", "ip", "domain", "url", "hash")),
   };
 

@@ -5,6 +5,7 @@ import { requestLine } from "./log.ts";
 
 const handle = createApp();
 const minerYaml = readFileSync(new URL("../picket.yaml", import.meta.url));
+const fullYaml = readFileSync(new URL("../picket-full.yaml", import.meta.url));
 
 const LIMIT_PER_MINUTE = Number(process.env.PICKET_LIMIT_PER_MINUTE ?? 240);
 const hits = new Map<string, { count: number; reset: number }>();
@@ -43,10 +44,10 @@ const server = createServer(async (req, res) => {
   try {
     if (req.method !== "GET") return send(405, { error: "method_not_allowed" });
     if (url.pathname === "/health") return send(200, { status: "ok" });
-    if (url.pathname === "/picket.yaml") {
+    if (url.pathname === "/picket.yaml" || url.pathname === "/picket-full.yaml") {
       status = 200;
       res.writeHead(200, { "content-type": "application/yaml" });
-      return res.end(minerYaml);
+      return res.end(url.pathname === "/picket.yaml" ? minerYaml : fullYaml);
     }
     if (!allowed(ip)) return send(429, { error: "rate_limited" });
     const reply = await handle(url.pathname, url.searchParams);

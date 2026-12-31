@@ -95,6 +95,40 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
         reason: `Checked ${b.sources_checked}. Absence from public feeds is not proof an indicator is safe.`,
       };
     }
+    case "/threat-ip":
+      if (b.reputation === "not_public") return { answer: `${b.ip} is a private or reserved address, so no public IP feed lists it and it has no reputation to report.`, confidence: 0.9, reason: "Private, loopback and reserved ranges are not routed on the public internet." };
+      if (b.reputation === "not_checked") return { answer: `No listing found: ${b.ip} is an IPv6 address and the free feeds used here are IPv4 only, so it was not checked. This is not proof it is safe.`, confidence: 0.3, reason: "No IPv6 feed was consulted." };
+      return {
+        answer: b.malicious
+          ? `${b.ip} has a poor reputation: it is listed by ${b.detections} of ${b.sources_count} IP feeds (${b.flagged_by}). Risk score ${b.risk_score}/100, a count of listings and not a probability.`
+          : `No listing found: ${b.ip} is on none of the ${b.sources_count} IP feeds checked (risk score 0/100). This is not proof it is safe.`,
+        confidence: b.malicious ? (b.detections >= 2 ? 0.95 : 0.85) : 0.7,
+        reason: `Checked ${b.sources_checked}. Absence from public feeds does not clear an address.`,
+      };
+    case "/vuln-triage":
+      return {
+        answer: b.count > 1
+          ? `Ranked ${b.count} CVEs for patching (exposure ${b.exposure}): ${b.ranking}.`
+          : `${b.cve_id} is ${b.priority}: ${b.cvss_base_score === null ? "NVD has no CVSS v3 score for it" : `CVSS ${b.cvss_version} base score ${b.cvss_base_score} (${b.cvss_severity})`}, EPSS ${b.epss_probability === null ? "unavailable" : (b.epss_probability * 100).toFixed(1) + "% chance of exploitation in 30 days"}, ${b.in_cisa_kev === null ? "KEV status unavailable" : b.in_cisa_kev ? "in the CISA Known Exploited Vulnerabilities catalogue" : "not in the CISA KEV catalogue"}.`,
+        confidence: b.cvss_base_score === null || !b.epss_available || !b.kev_available ? 0.6 : 0.93,
+        reason: `${b.cvss_basis}; EPSS from FIRST; KEV from CISA. Priority: P1 if KEV, EPSS 50%+, or CVSS 9+ on an internet-facing system; P2 if CVSS 7+ or EPSS 10%+; then P3 and P4. Unscored: ${b.unscored}.`,
+      };
+    case "/uptime":
+      return {
+        answer: b.is_up
+          ? `${b.url} is UP: HTTP ${b.http_status} in ${b.latency_ms} ms (first byte ${b.ttfb_ms} ms)${b.redirects ? `, after ${b.redirects} redirect(s)` : ""}${b.cert_days_left !== null ? `, certificate valid for ${b.cert_days_left} more days` : ""}. One probe from this server just now; no uptime history is held.`
+          : `${b.url} is DOWN or unreachable: ${b.error ?? `HTTP ${b.http_status}`} (${String(b.state).replace(/_/g, " ")}). One probe from this server just now; it may be reachable from elsewhere.`,
+        confidence: b.is_up ? 0.9 : b.state === "server_error" ? 0.85 : 0.75,
+        reason: `A live request over ${String(b.final_url).startsWith("https") ? "HTTPS" : "HTTP"}, up meaning an HTTP answer below 500. DNS ${b.dns_ms ?? "n/a"} ms, connect ${b.connect_ms ?? "n/a"} ms, TLS ${b.tls_ms ?? "n/a"} ms.`,
+      };
+    case "/api-health":
+      return {
+        answer: b.healthy
+          ? `${b.url} is healthy: HTTP ${b.http_status} in ${b.latency_ms} ms${b.valid_json ? ", valid JSON" : ""}${b.reported_status ? `, the body reports "${b.reported_status}"` : ""}. One probe from this server just now.`
+          : `${b.url} is not healthy: ${b.problems}. One probe from this server just now.`,
+        confidence: b.error ? 0.75 : 0.9,
+        reason: `A live GET: healthy needs a 2xx answer, a body that parses as JSON when it looks like JSON, and no failing status field in it. ${b.content_type ? `Content type ${b.content_type}.` : "No content type."} No history is held.`,
+      };
     default:
       return { answer: "", confidence: 0, reason: "" };
   }

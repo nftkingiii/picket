@@ -42,6 +42,21 @@ Every 200 reply also carries `answer`, `confidence` and `reason`. Errors are 4xx
 - **URL safe:** the Phishing.Database feed had moved (the old URL returned 404, so production ran on four sources); it now comes from phish.co.za, and the URLhaus malware-filter mirror is added. A clean result is worded as "no listing found, which does not prove the page is harmless", and confidence tops out at 0.75.
 - **Threat indicator:** adds FireHOL level 1, blocklist.de and the Tor exit list for IPv4, and CVE ids against CISA's Known Exploited Vulnerabilities catalogue. IPv6 and private addresses return 200 saying they could not be checked.
 
+## Full coverage set (branch full-coverage, `picket-full.yaml`)
+
+`picket.yaml` is the registered file and is unchanged. `picket-full.yaml` lists the same eight intents plus four more, and is served at `/picket-full.yaml` beside `/picket.yaml`.
+
+| Endpoint | Intent | Answer |
+|---|---|---|
+| `/threat-ip?ip=` | THREAT_IP_REPUTATION_GENERAL | `malicious`, `reputation`, `risk_score` (25 per listing, a count not a probability), the feeds that list it |
+| `/vuln-triage?cve_id=&exposure=` | VULNERABILITY_TRIAGE_GENERAL | `cvss_base_score` (NVD primary v3.x), EPSS, CISA KEV, P1 to P4 and a ranking when given up to 10 CVEs |
+| `/uptime?url=` | SERVER_UPTIME_MONITOR_GENERAL | `is_up` (any answer below HTTP 500), status, latency and DNS, connect, TLS and first-byte timings, certificate days left |
+| `/api-health?url=` | API_HEALTH_CHECK_GENERAL | `healthy` (2xx, JSON that parses, no failing status field), status, latency, `valid_json` |
+
+- **One probe, no history.** Uptime and API health are a single request from this server at question time. They do not hold uptime history and say so in every answer.
+- **Private targets are never contacted.** The URL is checked before any socket opens (web schemes, ports 80 and 443, no credentials, no loopback, private, link-local, CGNAT, reserved or IPv4-in-IPv6 address, no `localhost`, `.local` or `.internal` names). Each redirect hop is checked again, and the address is checked a second time inside the socket's own DNS lookup, so a name that answers with a private address on a later lookup is refused. There is no port scanning.
+- **Refuse rather than guess.** A CVE NVD has not scored gets a null score; an unknown CVE is a 404; a CVE list is capped at 10; a host that does not resolve is reported as such.
+
 ## Sources tried and not used
 
 - URLhaus and MalwareBazaar (abuse.ch): need an Auth-Key since 21 Oct 2026.
@@ -84,7 +99,7 @@ Every 200 reply also carries `answer`, `confidence` and `reason`. Errors are 4xx
 
 ```
 npm install
-npm test        # 35 offline tests
+npm test        # 49 offline tests
 npm start       # PORT=8080 by default
 ```
 

@@ -68,14 +68,16 @@ const KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_
 
 export function createKev(ctx: Ctx) {
   let ids = new Set<string>();
+  let entries = new Map<string, { added: string | null; ransomware: boolean; due: string | null }>();
   let loadedAt = 0;
   let loading: Promise<void> | undefined;
   const load = (): Promise<void> =>
     (loading ??= getText(ctx, KEV_URL, 60_000)
       .then((t) => {
-        const v = ((JSON.parse(t) as { vulnerabilities?: { cveID?: string }[] }).vulnerabilities ?? []).map((x) => String(x.cveID ?? "").toUpperCase()).filter(Boolean);
-        if (v.length === 0) throw new Error("empty_feed");
-        ids = new Set(v);
+        const rows = ((JSON.parse(t) as { vulnerabilities?: Record<string, string>[] }).vulnerabilities ?? []).filter((x) => x.cveID);
+        if (rows.length === 0) throw new Error("empty_feed");
+        entries = new Map(rows.map((x) => [x.cveID!.toUpperCase(), { added: x.dateAdded ?? null, ransomware: /known/i.test(x.knownRansomwareCampaignUse ?? ""), due: x.dueDate ?? null }]));
+        ids = new Set(entries.keys());
         loadedAt = ctx.now();
       })
       .catch(() => undefined)
@@ -88,6 +90,7 @@ export function createKev(ctx: Ctx) {
       else if (ctx.now() - loadedAt > 6 * 3_600_000) void load();
       return loadedAt === 0 ? null : ids.has(cve.toUpperCase());
     },
+    entry: (cve: string) => entries.get(cve.toUpperCase()) ?? null,
     warm: load,
   };
 }
