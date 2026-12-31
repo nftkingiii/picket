@@ -1,0 +1,113 @@
+version: "1"
+kind: miner
+id: 7310214
+slug: picket
+protocol: generic
+name: Picket Security, Payment, Contract and Risk Checks
+description: "Live server uptime checks: one HTTP request made from this server to a public URL or host, reporting whether it is up, the HTTP status, timing and TLS state. No history is held and private addresses are never contacted. No API keys."
+base_url: https://picket.up.railway.app
+rate_limit_per_sec: 2
+cache_ttl_sec: 0
+circuit_threshold: 5
+circuit_cooldown_seconds: 30
+docs:
+  website: https://picket.up.railway.app/health
+limitations:
+  - code: MAX_PARAM_LENGTH
+    message: the url must be at most 512 characters
+    param: url
+    property: length
+    value_num: 512
+    operator: lte
+  - code: PUBLIC_TARGETS_ONLY
+    message: private, loopback and reserved addresses are never contacted
+endpoints:
+  - path: /uptime
+    external_path: /uptime
+    method: GET
+    description: |
+      SERVER_UPTIME_MONITOR_GENERAL. Answers "is this server up" from one live HTTP(S) request: is_up is true for any answer below HTTP 500, with status, total latency, DNS, connect, TLS and first-byte timings, redirects and certificate days left. It is a single probe from the Picket server and holds no uptime history. Only ports 80 and 443; private, loopback and reserved addresses are never contacted, including after redirects and DNS changes.
+    intents:
+      - SERVER_UPTIME_MONITOR_GENERAL
+    params:
+      query:
+        required:
+          - name: url
+            type: string
+            intents:
+              - "*"
+            description: URL or host name to probe.
+input_schema:
+  type: object
+  properties:
+    url:
+      type: string
+      description: URL or domain.
+output_schema:
+  type: object
+  description: Fields depend on the endpoint called; a field that does not apply is left out.
+  properties:
+    checked_at:
+      type: string
+    answer:
+      type: string
+    confidence:
+      type: number
+    reason:
+      type: string
+    url:
+      type: string
+    host:
+      type: string
+    http_status:
+      type: number
+    error:
+      description: string, or null when not available
+    latency_ms:
+      description: number, or null when not available
+    dns_ms:
+      description: number, or null when not available
+    connect_ms:
+      description: number, or null when not available
+    tls_ms:
+      description: number, or null when not available
+    ttfb_ms:
+      description: number, or null when not available
+    server:
+      description: string, or null when not available
+    tls_valid:
+      description: boolean, or null when not available
+    cert_days_left:
+      description: number, or null when not available
+    check_location:
+      type: string
+    history:
+      type: string
+    note:
+      type: string
+    is_up:
+      type: boolean
+    state:
+      type: string
+semantics:
+  signal_mapping:
+    label_field: answer
+    confidence_field: confidence
+    reason_field: reason
+  supported_intents:
+    - SERVER_UPTIME_MONITOR_GENERAL
+intent_mapping:
+  SERVER_UPTIME_MONITOR_GENERAL:
+    endpoint: /uptime
+    input:
+      url:
+        from: url
+    output:
+      url:
+        path: url
+      is_up:
+        path: is_up
+      http_status:
+        path: http_status
+      latency_ms:
+        path: latency_ms
