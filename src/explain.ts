@@ -95,16 +95,22 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
         reason: `Checked ${b.sources_checked}. Absence from public feeds is not proof an indicator is safe.`,
       };
     }
-    case "/threat-ip":
-      if (b.reputation === "not_public") return { answer: `${b.ip} is a private or reserved address, so no public IP feed lists it and it has no reputation to report.`, confidence: 0.9, reason: "Private, loopback and reserved ranges are not routed on the public internet." };
-      if (b.reputation === "not_checked") return { answer: `No listing found: ${b.ip} is an IPv6 address and the free feeds used here are IPv4 only, so it was not checked. This is not proof it is safe.`, confidence: 0.3, reason: "No IPv6 feed was consulted." };
+    case "/threat-ip": {
+      const who = b.known_service ? `${b.ip} is ${b.known_service}, operated by ${b.operator}, a well-known public service. ` : "";
+      if (b.reputation === "not_public")
+        return { answer: `Not a public address: ${b.ip} is ${String(b.address_note).replace(/\.$/, "")}. No public IP feed can list it, so none was consulted and there is no reputation to report. This is neither a safe nor a malicious verdict.`, confidence: 0.9, reason: `Address class: ${b.address_class}. Private, loopback and reserved ranges are not routed on the public internet.` };
+      if (b.reputation === "not_checked")
+        return { answer: `${who}No listing found: ${b.ip} is an IPv6 address and the free feeds used here are IPv4 only, so no list was checked. This is not proof it is safe.`, confidence: 0.3, reason: "No IPv6 feed was consulted." };
+      const missingPart = /\((not loaded[^)]*)\)/.exec(String(b.sources_checked));
+      const tor = b.tor_relay && !/^not (?:a Tor relay|checked)/.test(String(b.tor_relay)) ? ` Tor: ${b.ip} is ${b.tor_relay}.` : b.tor_relay === "not a Tor relay" ? " Tor: not a Tor relay according to the Tor Project's own relay directory." : "";
       return {
         answer: b.malicious
-          ? `${b.ip} has a poor reputation: it is listed by ${b.detections} of ${b.sources_count} IP feeds (${b.flagged_by}). Risk score ${b.risk_score}/100, a count of listings and not a probability.`
-          : `No listing found: ${b.ip} is on none of the ${b.sources_count} IP feeds checked (risk score 0/100).${/\((not loaded[^)]*)\)/.test(String(b.sources_checked)) ? ` Some feeds were ${/\((not loaded[^)]*)\)/.exec(String(b.sources_checked))![1]}.` : ""} This is not proof it is safe.`,
-        confidence: b.malicious ? (b.detections >= 2 ? 0.95 : 0.85) : /\(not loaded/.test(String(b.sources_checked)) ? 0.5 : 0.7,
-        reason: `Checked ${b.sources_checked}. Absence from public feeds does not clear an address.`,
+          ? `${who}Poor reputation: ${b.ip} is listed by ${b.detections} of ${b.sources_count} sources (${b.flagged_by}). Risk score ${b.risk_score}/100, a count of listings and not a probability.${tor}${/Tor/.test(String(b.flagged_by)) ? " A Tor exit listing identifies the address as public anonymising infrastructure that abusive traffic often uses; it is not evidence of an attack from this address." : ""} Sources checked: ${String(b.sources_checked).replace(/ \(not loaded.*$/, "")}.${missingPart ? ` Not checked: ${missingPart[1]!.replace("not loaded, so not checked: ", "")}.` : ""} Lists: ${b.feed_freshness}.`
+          : `${who}No listing found: ${b.ip} is on none of the ${b.sources_count} sources checked (${String(b.sources_checked).replace(/ \(not loaded.*$/, "")}), risk score 0/100.${tor}${missingPart ? ` Not checked because they did not load: ${missingPart[1]!.replace("not loaded, so not checked: ", "")}.` : ""} Lists: ${b.feed_freshness}. Absence from lists is not proof of safety; it only means these sources do not contain it.`,
+        confidence: b.malicious ? (b.detections >= 2 ? 0.95 : 0.85) : missingPart ? 0.5 : b.known_service ? 0.8 : 0.7,
+        reason: `Checked ${b.sources_checked}. Absence from public feeds does not clear an address. Lists were fetched live: ${b.feed_freshness}.`,
       };
+    }
     case "/vuln-triage":
       return {
         answer: b.count > 1
@@ -121,14 +127,14 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
         confidence: b.is_up ? 0.9 : b.state === "server_error" ? 0.85 : 0.75,
         reason: `A live request over ${String(b.final_url).startsWith("https") ? "HTTPS" : "HTTP"}, up meaning an HTTP answer below 500. DNS ${b.dns_ms ?? "n/a"} ms, connect ${b.connect_ms ?? "n/a"} ms, TLS ${b.tls_ms ?? "n/a"} ms.`,
       };
-    case "/api-health":
+    case "/api-health": {
+      const lead = b.health_verdict === "healthy" ? `${b.url} is healthy` : b.health_verdict === "degraded" ? `${b.url} is up but degraded` : b.health_verdict === "reachable_unauthorised" || b.health_verdict === "reachable_rate_limited" ? `${b.url} is reachable (not down) but could not be health-checked` : b.reachable ? `${b.url} is reachable but not healthy` : String(b.cause).startsWith("no answer") ? `${b.url} did not answer in time` : `${b.url} is not reachable`;
       return {
-        answer: b.healthy
-          ? `${b.url} is healthy: HTTP ${b.http_status} in ${b.latency_ms} ms${b.valid_json ? ", valid JSON" : ""}${b.reported_status ? `, the body reports "${b.reported_status}"` : ""}. One probe from this server just now.`
-          : `${b.url} is not healthy: ${b.problems}. One probe from this server just now.`,
-        confidence: b.error ? 0.75 : 0.9,
-        reason: `A live GET: healthy needs a 2xx answer, a body that parses as JSON when it looks like JSON, and no failing status field in it. ${b.content_type ? `Content type ${b.content_type}.` : "No content type."} No history is held.`,
+        answer: `${lead}: ${b.diagnosis} Cause: ${b.cause} (${b.cause_basis}). One GET from this server just now; no history.`,
+        confidence: b.cause_basis === "proven" ? 0.9 : b.cause_basis === "inferred" ? 0.7 : 0.6,
+        reason: `A live GET with a 4.5 s limit: healthy needs a 2xx answer, valid JSON when it looks like JSON, no failing status field and a response under ${2000} ms. "proven" means the status or error code itself shows the cause; "inferred" means it is the usual reason but not confirmed. ${b.content_type ? `Content type ${b.content_type}.` : "No content type."} Timings: DNS ${b.dns_ms ?? "n/a"} ms, connect ${b.connect_ms ?? "n/a"} ms, TLS ${b.tls_ms ?? "n/a"} ms, first byte ${b.ttfb_ms ?? "n/a"} ms.`,
       };
+    }
     case "/payment-verify": {
       const what = b.method === "iban" ? "IBAN" : b.method === "aba_routing" ? "ABA routing number" : b.method === "card_number" ? "card number" : "BIN";
       const chk = b.method === "bin"

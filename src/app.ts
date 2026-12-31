@@ -27,6 +27,14 @@ const LONG: Record<string, number> = { "/security-review": 20_000, "/contract-au
 
 const SUMMARY = new Set(["/security-review", "/contract-audit", "/fraud-risk", "/tx-risk"]);
 
+/** A parameter that holds a sentence is searched for the first URL or host name in it. */
+export function findUrl(v: string): string {
+  const s = v.trim();
+  if (!/\s/.test(s)) return s;
+  const m = s.match(/\bhttps?:\/\/[^\s"'<>)]+/i) ?? s.match(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:\/[^\s"'<>)]*)?/i);
+  return (m?.[0] ?? s).replace(/[.,;:!?]+$/, "");
+}
+
 export interface Deps {
   resolve?: Resolve;
   probe?: Probe;
@@ -62,8 +70,8 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
     "/ssl": (q) => ssl(p(q, "host", "domain", "url")),
     "/threat-ip": (q) => ipRep(p(q, "ip", "indicator")),
     "/vuln-triage": (q) => vuln(p(q, "cve_ids", "cve_id", "cve"), p(q, "exposure")),
-    "/uptime": (q) => live.uptime(p(q, "url", "host", "domain")),
-    "/api-health": (q) => live.apiHealth(p(q, "url", "endpoint", "api")),
+    "/uptime": (q) => live.uptime(findUrl(p(q, "url", "host", "domain", "target", "service", "question", "query"))),
+    "/api-health": (q) => live.apiHealth(findUrl(p(q, "url", "endpoint", "api", "target", "host", "domain", "service", "question", "query"))),
     "/payment-verify": (q) => payment({ bin: p(q, "bin"), card: p(q, "card_number", "card", "number", "pan"), iban: p(q, "iban"), routing: p(q, "routing", "aba", "routing_number") }),
     "/security-review": (q) => review(p(q, "target", "dependencies", "code", "package")),
     "/contract-audit": (q) => contract(p(q, "address", "contract", "target"), p(q, "chain", "network", "chain_id"), p(q, "source", "code")),

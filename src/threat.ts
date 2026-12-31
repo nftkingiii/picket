@@ -113,19 +113,23 @@ export function createIpFeeds(ctx: Ctx) {
         f.loading = undefined;
       }));
   async function ready() {
-    await Promise.all(
+    // a feed that is still loading is waited for at most 5 s; after that the answer names it as not checked
+    const all = Promise.all(
       feeds.map(async (f) => {
         if (f.loadedAt === 0) await load(f);
         else if (ctx.now() - f.loadedAt > f.refreshMs) void load(f);
       }),
     );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([all, new Promise((r) => { timer = setTimeout(r, 5000); })]);
+    clearTimeout(timer);
     return feeds.filter((f) => f.loadedAt > 0 && ctx.now() - f.loadedAt < 2 * f.refreshMs + 60 * 60_000);
   }
   async function lookup(ip: string) {
     const v = ip4(ip)!;
     const live = await ready();
     const listed = live.filter((f) => f.ips.has(v) || f.cidrs.some(([n, l]) => l === 0 || v >>> (32 - l) === n >>> (32 - l)));
-    return { checked: live.map((f) => f.name), missing: feeds.filter((f) => !live.includes(f)).map((f) => f.name), listed: listed.map((f) => ({ name: f.name, what: f.what })) };
+    return { fresh: live.map((f) => ({ name: f.name, minutes_old: Math.max(0, Math.round((ctx.now() - f.loadedAt) / 60_000)) })), checked: live.map((f) => f.name), missing: feeds.filter((f) => !live.includes(f)).map((f) => f.name), listed: listed.map((f) => ({ name: f.name, what: f.what })) };
   }
   return { lookup, warm: () => Promise.all(feeds.map(load)) };
 }

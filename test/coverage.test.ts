@@ -21,6 +21,8 @@ const FEEDS: Route[] = [
   [/firehol/, () => text("45.0.0.0/16\n")],
   [/blocklist\.de/, () => text("7.7.7.55\n")],
   [/stamparm\/ipsum/, () => text("185.220.101.4\t3\n")],
+  [/onionoo\.torproject\.org.*search=7\.7\.7\.99/, () => json({ relays: [{ nickname: "TestExit", flags: ["Exit", "Running"], running: true, last_seen: "2026-12-31 11:00:00", exit_addresses: ["7.7.7.99"] }] })],
+  [/onionoo\.torproject\.org/, () => json({ relays: [] })],
   [/known_exploited_vulnerabilities/, () => json({ vulnerabilities: [{ cveID: "CVE-2024-3094", dateAdded: "2024-04-01", knownRansomwareCampaignUse: "Unknown" }, { cveID: "CVE-2021-44228", dateAdded: "2021-12-10", knownRansomwareCampaignUse: "Known" }] })],
 ];
 const nvdItem = (id: string, score: number | null, sev = "HIGH") => ({
@@ -155,7 +157,7 @@ test("api-health: 2xx with valid JSON is healthy; invalid JSON, a failing status
   assert.equal(ok.healthy, true);
   assert.equal(ok.valid_json, true);
   assert.equal(ok.reported_status, "ok");
-  assert.match(String(ok.answer), /healthy: HTTP 200 .* valid JSON/);
+  assert.match(String(ok.answer), /healthy: HTTP 200, valid JSON/);
   assert.equal((await get("plain.example.com")).healthy, true);
   assert.equal((await get("plain.example.com")).valid_json, null);
   const broken = await get("broken.example.com");
@@ -240,8 +242,11 @@ test("threat-ip: a listed IP is malicious with its sources and a listing-count s
   assert.equal(clean.body.malicious, false);
   assert.equal(clean.body.reputation, "no_listing_found");
   assert.equal(clean.body.risk_score, 0);
-  assert.match(String(clean.body.answer), /^No listing found.*not proof it is safe/);
-  assert.equal(clean.body.sources_count, 8);
+  assert.match(String(clean.body.answer), /No listing found.*not proof of safety/);
+  assert.equal(clean.body.sources_count, 9);
+  assert.match(String(clean.body.answer), /Google Public DNS, operated by Google/);
+  assert.match(String(clean.body.answer), /not a Tor relay/);
+  assert.match(String(clean.body.feed_freshness), /\d+ lists fetched live, the oldest copy \d+ min old/);
 });
 
 test("threat-ip: private and IPv6 addresses get an honest 200; garbage is a 400; no feeds is a 502", async () => {
@@ -286,8 +291,117 @@ test("vuln-triage: a missing source never lowers a priority or an order", async 
   assert.match(String(noScore.body.ranking), /CVE-2023-0002 unrated/);
 });
 
-test("threat-ip: a feed that did not load is named beside a clean answer", async () => {
+test("threat-ip: a Tor feed that did not load is covered by the relay directory; if both fail the answer names what was not checked", async () => {
   const r = await mkApp([[/check\.torproject\.org/, () => new Response("", { status: 500 })]])("/threat-ip", q("ip=8.8.8.8"));
-  assert.equal(r.body.sources_count, 7);
-  assert.match(String(r.body.answer), /not loaded, so not checked: Tor exit list/);
+  assert.equal(r.body.sources_count, 8);
+  assert.match(String(r.body.answer), /not a Tor relay/);
+  const both = await mkApp([[/check\.torproject\.org/, () => new Response("", { status: 500 })], [/onionoo/, () => new Response("", { status: 500 })]])("/threat-ip", q("ip=9.9.9.9"));
+  assert.match(String(both.body.answer), /Not checked because they did not load: .*Tor exit list/);
+  assert.equal(both.body.confidence, 0.5);
+  assert.match(String(both.body.answer), /not proof of safety/);
+});
+
+test("threat-ip: a Tor exit is named from the relay directory even when the bulk list is missing", async () => {
+  const r = await mkApp([[/check\.torproject\.org/, () => new Response("", { status: 500 })]])("/threat-ip", q("ip=7.7.7.99"));
+  assert.equal(r.body.malicious, true);
+  assert.match(String(r.body.flagged_by), /Onionoo/);
+  assert.match(String(r.body.answer), /running Tor exit relay named TestExit/);
+  const both = await mkApp([])("/threat-ip", q("ip=7.7.7.99"));
+  assert.equal(both.body.detections, 1);
+});
+
+test("threat-ip: private, loopback and test addresses are explained by kind, never as safe", async () => {
+  const app = mkApp([]);
+  for (const [ip, cls] of [["192.168.1.1", "private"], ["127.0.0.2", "loopback"], ["127.0.0.1", "loopback"], ["169.254.1.1", "link-local"], ["100.64.1.1", "shared (carrier-grade NAT)"], ["192.0.2.5", "documentation"], ["224.0.0.5", "multicast"], ["::1", "loopback"], ["fe80::1", "link-local"]] as const) {
+    const r = await app("/threat-ip", q("ip=" + ip));
+    assert.equal(r.body.address_class, cls, ip);
+    assert.equal(r.body.sources_count, 0);
+    assert.match(String(r.body.answer), /neither a safe nor a malicious verdict/);
+  }
+  assert.match(String((await app("/threat-ip", q("ip=127.0.0.2"))).body.answer), /conventional test address for DNS blocklists/);
+});
+
+test("threat-ip: well-known resolvers are named with their operator and still carry the lists checked and not-proof wording", async () => {
+  const app = mkApp([]);
+  for (const [ip, who] of [["8.8.8.8", "Google"], ["9.9.9.9", "Quad9"], ["1.1.1.1", "Cloudflare"], ["208.67.222.222", "Cisco OpenDNS"]] as const) {
+    const r = await app("/threat-ip", q("ip=" + ip));
+    assert.equal(r.body.operator && String(r.body.operator).includes(who), true, ip);
+    assert.match(String(r.body.answer), /Feodo Tracker/);
+    assert.match(String(r.body.answer), /not proof of safety/);
+  }
+});
+
+// ---- API health: causes, proven or inferred
+
+const codeErr = (code: string) => Object.assign(new Error(code), { code });
+test("api-health: each outcome gets a verdict and a cause marked proven or inferred", async () => {
+  const dnsRoute: Route = [/dns\.google\/resolve/, () => json({ Status: 3 })];
+  const app = mkApp([dnsRoute], async (u) => {
+    const h = u.hostname;
+    if (h === "ok.example.com") return fetched(200, '{"status":"ok"}', { "content-type": "application/json" });
+    if (h === "slow.example.com") return fetched(200, '{"ok":true}', { "content-type": "application/json" }, 3100);
+    if (h === "key.example.com") return fetched(401, '{"error":"missing key"}', { "content-type": "application/json", "www-authenticate": "Bearer" });
+    if (h === "forbidden.example.com") return fetched(403, "", {});
+    if (h === "limit.example.com") return fetched(429, "", {});
+    if (h === "gone.example.com") return fetched(404, "", {});
+    if (h === "bad.example.com") return fetched(400, "", {});
+    if (h === "err.example.com") return fetched(500, "oops", {});
+    if (h === "gw.example.com") return fetched(503, "", {});
+    if (h === "nxdomain.example.com") throw codeErr("ENOTFOUND");
+    if (h === "refused.example.com") throw codeErr("ECONNREFUSED");
+    if (h === "hang.example.com") throw codeErr("ETIMEDOUT");
+    if (h === "expired.example.com") throw codeErr("CERT_HAS_EXPIRED");
+    if (h === "self.example.com") throw codeErr("DEPTH_ZERO_SELF_SIGNED_CERT");
+    if (h === "html.example.com") return fetched(200, "<html></html>", { "content-type": "text/html" });
+    return fetched(200);
+  });
+  const get = async (h: string) => (await app("/api-health", q(`url=https://${h}/v1/health`))).body as Record<string, any>;
+  const want: [string, string, string, string][] = [
+    ["ok.example.com", "healthy", "proven", "is healthy"],
+    ["slow.example.com", "degraded", "inferred", "up but degraded"],
+    ["key.example.com", "reachable_unauthorised", "proven", "reachable \\(not down\\)"],
+    ["forbidden.example.com", "reachable_unauthorised", "proven", "not down"],
+    ["limit.example.com", "reachable_rate_limited", "proven", "not down"],
+    ["gone.example.com", "unhealthy", "proven", "nothing is served at this path"],
+    ["bad.example.com", "unhealthy", "proven", "rejected the request with HTTP 400"],
+    ["err.example.com", "unhealthy", "proven", "HTTP 500"],
+    ["gw.example.com", "unhealthy", "proven", "proxy or load balancer .*\\(inferred\\)"],
+    ["nxdomain.example.com", "unreachable", "proven", "does not exist: Google Public DNS also answers NXDOMAIN"],
+    ["refused.example.com", "unreachable", "proven", "nothing is listening"],
+    ["hang.example.com", "unreachable", "inferred", "cannot tell which"],
+    ["expired.example.com", "unhealthy", "proven", "certificate has expired.*not the same as the server being down"],
+    ["self.example.com", "unhealthy", "proven", "self-signed"],
+    ["html.example.com", "healthy", "proven", "not a JSON response"],
+  ];
+  for (const [h, verdict, basis, re] of want) {
+    const b = await get(h);
+    assert.equal(b.health_verdict, verdict, h);
+    assert.equal(b.cause_basis, basis, h);
+    assert.match(String(b.answer), new RegExp(re), h);
+    assert.match(String(b.answer), /Cause: .*\((proven|inferred)\)/, h);
+  }
+  assert.equal((await get("key.example.com")).is_up, true);
+  assert.equal((await get("key.example.com")).reachable, true);
+  assert.equal((await get("slow.example.com")).slow, true);
+  assert.equal((await get("expired.example.com")).healthy, false);
+});
+
+test("api-health: an unknown host without a second DNS opinion is inferred, not proven", async () => {
+  const app = mkApp([], async () => { throw codeErr("ENOTFOUND"); });
+  const b = (await app("/api-health", q("url=https://nope.example.com/"))).body as Record<string, any>;
+  assert.equal(b.cause_basis, "inferred");
+  assert.match(String(b.answer), /temporary DNS failure/);
+});
+
+test("api-health: the URL is found in a sentence and under other parameter names; refusals say why", async () => {
+  const app = mkApp([], async (u) => (u.hostname === "api.example.com" ? fetched(200, '{"ok":true}', { "content-type": "application/json" }) : fetched(404)));
+  for (const qs of ["url=https%3A%2F%2Fapi.example.com%2Fhealth", "endpoint=api.example.com%2Fhealth", "question=Is%20the%20API%20at%20https%3A%2F%2Fapi.example.com%2Fv1%2Fstatus%20healthy%3F", "target=api.example.com", "question=Check%20api.example.com%20please."]) {
+    const r = await app("/api-health", q(qs));
+    assert.equal(r.status, 200, qs);
+    assert.equal((r.body as any).health_verdict, "healthy", qs);
+  }
+  const port = await app("/api-health", q("url=https%3A%2F%2Fapi.example.com%3A8443%2Fhealth"));
+  assert.equal(port.status, 400);
+  assert.equal((port.body as any).error, "port_not_allowed");
+  assert.match(String((port.body as any).hint), /80 and 443/);
 });
