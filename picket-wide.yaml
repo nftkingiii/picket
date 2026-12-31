@@ -1,0 +1,974 @@
+version: "1"
+kind: miner
+id: 7310214
+slug: picket
+protocol: generic
+name: Picket Security, Payment, Contract and Risk Checks
+description: >
+  Security answers read live from free public threat sources and DNS, with every flagging source named. File hashes
+  (MD5, SHA-1, SHA-256) are checked against CIRCL hashlookup and the Team Cymru Malware Hash Registry, with a SHA-256
+  mapped to its MD5 for Cymru. URLs and domains are checked against OpenPhish, Phishing.Database, CERT Polska's
+  warning list, SURBL and Cloudflare's malware-blocking resolver. The detection count is the number of those sources
+  that list the URL, its host or its parent domain. A URL scan also follows the redirect chain by hand, checks every
+  host on it and validates the TLS certificate, and never connects to private addresses. Email-domain DNS lookups
+  (MX, TXT, SPF, DMARC, any record type) ask Google and Cloudflare DNS and report the DNS status, with SPF and DMARC
+  posture alongside. IP geolocation reads ip-api.com, with ipinfo.io and ipwho.is beside it and anycast addresses
+  marked. DNS record lookups say whether a record exists, TLS checks do a live handshake and report validity, issuer
+  and days left, and threat-indicator checks cover IPs (Feodo Tracker, Spamhaus DROP, Emerging Threats, CINS Army,
+  IPsum), domains and file hashes. Four more checks: IP reputation from the same feeds, CVE triage from NVD CVSS,
+  FIRST EPSS and CISA KEV, and live server uptime and API health probes (HTTP status, timing, valid JSON) made once from
+  this server, with no history held and private addresses never contacted. Five more: a security review of supplied
+  dependencies (OSV.dev) and code (pattern rules, never run), structural checks of card numbers, IBANs and routing
+  numbers (checksum only, never stored), an automated first-pass review of verified smart-contract source from
+  Sourcify, and explained rule-based fraud and transaction risk scores from supplied facts or an Ethereum or Bitcoin
+  transaction hash screened against the OFAC sanctioned-address list. No API keys.
+base_url: https://picket.up.railway.app
+
+rate_limit_per_sec: 2
+cache_ttl_sec: 0
+circuit_threshold: 5
+circuit_cooldown_seconds: 30
+
+docs:
+  website: https://picket.up.railway.app/health
+
+limitations:
+  - code: MAX_PARAM_LENGTH
+    message: every parameter must be at most 512 characters, except target, source, subject and transaction on the review, audit and risk checks
+    param: url
+    property: length
+    value_num: 512
+    operator: lte
+  - code: HASH_TYPES
+    message: file hashes must be MD5, SHA-1 or SHA-256 in hex; anything else returns 400 not_a_file_hash.
+  - code: PUBLIC_TARGETS_ONLY
+    message: private, loopback and reserved IP addresses get a normal answer saying they have no location, and are never fetched by the URL scan.
+
+endpoints:
+  - path: /malware
+    external_path: /malware
+    method: GET
+    description: >
+      MALWARE_DETECTION_HASH. Answers "is the file with this SHA-256 malicious" with malicious true when CIRCL
+      hashlookup marks it known-malicious or the Team Cymru Malware Hash Registry lists it (with the share of
+      antivirus engines that detect it), the sources that flagged it, the known file name when there is one,
+      and false with low confidence when no source has seen the hash.
+    intents: [MALWARE_DETECTION_HASH]
+    params:
+      query:
+        required:
+          - name: indicator
+            type: string
+            intents: ["*"]
+            description: "File hash: MD5 (32 hex), SHA-1 (40 hex) or SHA-256 (64 hex)."
+
+  - path: /url-safe
+    external_path: /url-safe
+    method: GET
+    description: >
+      URL_SAFE_GENERAL. Answers "is this URL or domain listed as malicious" with the number of live threat sources
+      that list it (detections), a Safe, Suspicious, Malicious or Unknown verdict, and the names of the sources that
+      flagged it. On shared hosts such as docs.google.com, only the exact listed URL counts.
+    intents: [URL_SAFE_GENERAL]
+    params:
+      query:
+        required:
+          - name: url
+            type: string
+            intents: ["*"]
+            description: "URL or bare domain to check."
+
+  - path: /url-scan
+    external_path: /url-scan
+    method: GET
+    description: >
+      URL_SCAN_VERDICT. Answers "is this URL safe to visit" with safe true only when no threat source lists any
+      host in its redirect chain, the host resolves, and the page loads over a valid certificate. Otherwise it gives
+      the reasons, such as flagged hosts, a rejected TLS certificate or an unreachable host.
+    intents: [URL_SCAN_VERDICT]
+    params:
+      query:
+        required:
+          - name: url
+            type: string
+            intents: ["*"]
+            description: "URL to scan; http or https."
+
+  - path: /email-security
+    external_path: /email-security
+    method: GET
+    description: >
+      EMAIL_SECURITY_GENERAL. Answers "does the MX (or TXT, SPF, DMARC, A...) lookup for this mail domain succeed"
+      with lookup_ok true for DNS status 0 (NOERROR), false for NXDOMAIN, SERVFAIL and other codes, as answered by
+      Google and Cloudflare DNS, plus the records and the domain's MX, SPF and DMARC posture.
+    intents: [EMAIL_SECURITY_GENERAL]
+    params:
+      query:
+        required:
+          - name: domain
+            type: string
+            intents: ["*"]
+            description: "Email domain (an address such as user@example.com is also accepted)."
+          - name: record_type
+            type: string
+            intents: ["*"]
+            description: "DNS record type: MX, TXT, A, AAAA, NS, CNAME, SOA, CAA, SRV, or SPF, DMARC, DKIM (selector._domainkey.domain)."
+
+  - path: /ip-geolocation
+    external_path: /ip-geolocation
+    method: GET
+    description: >
+      IP_GEOLOCATION_GENERAL. Answers "where is this IP address located" with country, region, city, latitude,
+      longitude and the network operator from ip-api.com. It also shows how many of ipinfo.io and ipwho.is agree on
+      the country and city, and marks anycast addresses. Works for IPv4 and IPv6.
+    intents: [IP_GEOLOCATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: ip
+            type: string
+            intents: ["*"]
+            description: "Public IPv4 or IPv6 address."
+
+  - path: /dns
+    external_path: /dns
+    method: GET
+    description: >
+      DNS_RECORD_LOOKUP_GENERAL. Answers "does this DNS lookup return at least one record" with has_record true when
+      Google or Cloudflare DNS-over-HTTPS returns a record of the asked type (A, AAAA, CNAME, MX, NS, TXT, SOA, CAA,
+      SRV or PTR) and false for NXDOMAIN or an empty answer, plus the records, TTL and DNS status. An IP address with
+      PTR is looked up by its reverse name.
+    intents: [DNS_RECORD_LOOKUP_GENERAL]
+    params:
+      query:
+        required:
+          - name: name
+            type: string
+            intents: ["*"]
+            description: "Domain name (or an IP address for PTR)."
+          - name: record_type
+            type: string
+            intents: ["*"]
+            description: "DNS record type: A, AAAA, CNAME, MX, NS, TXT, SOA, CAA, SRV or PTR."
+
+  - path: /ssl
+    external_path: /ssl
+    method: GET
+    description: >
+      SSL_VERIFICATION_CERT. Answers "is the TLS certificate of this host currently valid and trusted" from a live
+      TLS handshake on port 443: certificate_valid is true only when the chain is trusted, the certificate is inside
+      its validity window and the host name matches. It also gives the issuer, expiry date, days left and the reason
+      when invalid (expired, hostname_mismatch, untrusted_chain). Private addresses are never contacted.
+    intents: [SSL_VERIFICATION_CERT]
+    params:
+      query:
+        required:
+          - name: host
+            type: string
+            intents: ["*"]
+            description: "Hostname (a URL is also accepted)."
+
+  - path: /threat
+    external_path: /threat
+    method: GET
+    description: >
+      THREAT_INTELLIGENCE_INDICATOR. Answers "is this indicator reported as malicious in public threat feeds" with
+      malicious true when at least one feed lists it. IPv4 addresses are checked against Feodo Tracker, Spamhaus DROP,
+      Emerging Threats compromised IPs, CINS Army, FireHOL level 1, blocklist.de, the Tor exit list and IPsum (listed
+      on 3+ blocklists); domains and URLs against OpenPhish, Phishing.Database, the URLhaus mirror, CERT Polska, SURBL
+      and Cloudflare security DNS; CVE ids against the CISA Known Exploited Vulnerabilities catalog; MD5, SHA-1 and SHA-256 hashes
+      against CIRCL hashlookup and Team Cymru. The flagging sources are named.
+    intents: [THREAT_INTELLIGENCE_INDICATOR]
+    params:
+      query:
+        required:
+          - name: indicator
+            type: string
+            intents: ["*"]
+            description: "IPv4 address, domain, URL or file hash."
+
+  - path: /threat-ip
+    external_path: /threat-ip
+    method: GET
+    description: >
+      THREAT_IP_REPUTATION_GENERAL. Answers "what is the reputation of this IP address" from Feodo Tracker, Spamhaus DROP,
+      Emerging Threats, CINS Army, FireHOL level 1, blocklist.de, the Tor exit list and IPsum. malicious is true when at
+      least one lists it; risk_score is 25 points per listing, capped at 100, and is a count, not a probability. No listing
+      is reported as no listing found, never as proven safe. IPv4 only; private addresses are explained, not looked up.
+    intents: [THREAT_IP_REPUTATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: ip
+            type: string
+            intents: ["*"]
+            description: "Public IPv4 address."
+
+  - path: /vuln-triage
+    external_path: /vuln-triage
+    method: GET
+    description: >
+      VULNERABILITY_TRIAGE_GENERAL. Triages one CVE or ranks up to 10 for patching. cvss_base_score is the NVD primary CVSS
+      v3.x base score; epss_probability is FIRST's 30-day exploitation probability; in_cisa_kev says whether CISA lists it as
+      exploited. Priority P1 to P4 and the ranking order use KEV, EPSS, CVSS and the stated exposure. A CVE NVD has not scored
+      gets a null score, never a guess.
+    intents: [VULNERABILITY_TRIAGE_GENERAL]
+    params:
+      query:
+        required:
+          - name: cve_id
+            type: string
+            intents: ["*"]
+            description: "CVE identifier, or several separated by commas or spaces (max 10)."
+        optional:
+          - name: exposure
+            type: string
+            intents: ["*"]
+            description: "Optional: internet-facing or internal."
+
+  - path: /uptime
+    external_path: /uptime
+    method: GET
+    description: >
+      SERVER_UPTIME_MONITOR_GENERAL. Answers "is this server up" from one live HTTP(S) request: is_up is true for any answer
+      below HTTP 500, with status, total latency, DNS, connect, TLS and first-byte timings, redirects and certificate days left.
+      It is a single probe from the Picket server and holds no uptime history. Only ports 80 and 443; private, loopback and
+      reserved addresses are never contacted, including after redirects and DNS changes.
+    intents: [SERVER_UPTIME_MONITOR_GENERAL]
+    params:
+      query:
+        required:
+          - name: url
+            type: string
+            intents: ["*"]
+            description: "URL or host name to probe."
+
+  - path: /api-health
+    external_path: /api-health
+    method: GET
+    description: >
+      API_HEALTH_CHECK_GENERAL. Answers "is this API endpoint healthy" from one live GET: healthy needs a 2xx answer, a body that
+      parses as JSON when it looks like JSON, and no failing status field in it. Gives status, latency, content type, valid_json
+      and any status the body reports. Single probe, no history. Private, loopback and reserved addresses are never contacted.
+    intents: [API_HEALTH_CHECK_GENERAL]
+    params:
+      query:
+        required:
+          - name: url
+            type: string
+            intents: ["*"]
+            description: "API endpoint URL."
+
+  - path: /security-review
+    external_path: /security-review
+    method: GET
+    description: >
+      SECURITY_REVIEW_GENERAL. Reviews supplied text as data and never runs it. Dependencies (name@version lines, pip or npm
+      lines, package.json or requirements.txt) are checked against OSV.dev; code and configuration are checked against built-in
+      pattern rules (hard-coded secrets, eval, shell and SQL built from variables, disabled TLS verification, weak hashes and
+      more), each finding with severity, CWE and line. A secret is never repeated in full. If OSV.dev cannot be reached the
+      answer is a refusal, not Secure. An automated first pass, not a penetration test.
+    intents: [SECURITY_REVIEW_GENERAL]
+    params:
+      query:
+        required:
+          - name: target
+            type: string
+            intents: ["*"]
+            description: "Dependencies or code or configuration text to review (up to 20000 characters)."
+
+  - path: /payment-verify
+    external_path: /payment-verify
+    method: GET
+    description: >
+      PAYMENT_METHOD_VERIFY_GENERAL. Structural checks only: a BIN is matched to a card network and issuer, and a full card
+      number (Luhn and length), an IBAN (mod-97 and country length) or a US ABA routing number (checksum) can be checked. It
+      never shows that an account or card exists or is active. The number is masked in the answer and is not logged or stored.
+    intents: [PAYMENT_METHOD_VERIFY_GENERAL]
+    params:
+      query:
+        required:
+
+        optional:
+          - name: bin
+            type: string
+            intents: ["*"]
+            description: "First 6 to 8 digits of a card number. A full card number or IBAN passed here is checked and masked, never echoed."
+          - name: card_number
+            type: string
+            intents: ["*"]
+            description: "Optional full card number for Luhn and length checks."
+          - name: iban
+            type: string
+            intents: ["*"]
+            description: "Optional IBAN."
+          - name: routing
+            type: string
+            intents: ["*"]
+            description: "Optional 9-digit US ABA routing number."
+
+  - path: /contract-audit
+    external_path: /contract-audit
+    method: GET
+    description: >
+      SMART_CONTRACT_AUDIT_GENERAL. Reads verified source from Sourcify (proxies are followed to their implementation) and applies
+      pattern rules (tx.origin, delegatecall, selfdestruct, unchecked low-level calls, call-before-state-write order,
+      old compilers without overflow checks and more), each with file and line. An unverified contract is refused as not
+      audited. Always an automated first pass, never a full audit, and no findings does not mean safe.
+    intents: [SMART_CONTRACT_AUDIT_GENERAL]
+    params:
+      query:
+        required:
+
+        optional:
+          - name: address
+            type: string
+            intents: ["*"]
+            description: "Contract address (0x…)."
+          - name: chain
+            type: string
+            intents: ["*"]
+            description: "Chain name or id, default ethereum."
+          - name: source
+            type: string
+            intents: ["*"]
+            description: "Optional Solidity source to review instead of fetching it."
+
+  - path: /fraud-risk
+    external_path: /fraud-risk
+    method: GET
+    description: >
+      FRAUD_RISK_GENERAL. An explained rule score from facts supplied in the text (amount, country, new payee, velocity, hour,
+      device, account age, scam wording, IPs checked on public blocklists). Every rule that fired is named with its weight.
+      Too few facts is refused, not scored LOW, and LOW means no rule fired, not that the activity is safe.
+    intents: [FRAUD_RISK_GENERAL]
+    params:
+      query:
+        required:
+          - name: subject
+            type: string
+            intents: ["*"]
+            description: "The facts to assess, as plain text."
+
+  - path: /tx-risk
+    external_path: /tx-risk
+    method: GET
+    description: >
+      TRANSACTION_RISK_GENERAL. An Ethereum mainnet or Bitcoin transaction hash is read from a public node and screened against
+      the OFAC sanctioned-address list with named rules (sanctioned sender or recipient, unlimited approval, very large value,
+      contract creation). Plain-text transaction details are scored by the fraud rules. If the chain or the list cannot be
+      read the answer is a refusal. No rule firing is not proof the transaction is safe.
+    intents: [TRANSACTION_RISK_GENERAL]
+    params:
+      query:
+        required:
+          - name: transaction
+            type: string
+            intents: ["*"]
+            description: "Transaction hash, or the transaction details as text."
+
+input_schema:
+  type: object
+  properties:
+    indicator:
+      type: string
+      description: File hash (MD5, SHA-1 or SHA-256).
+    url:
+      type: string
+      description: URL or domain.
+    domain:
+      type: string
+      description: Email domain.
+    record_type:
+      type: string
+      description: DNS record type.
+    ip:
+      type: string
+      description: IP address.
+    name:
+      type: string
+      description: DNS name.
+    host:
+      type: string
+      description: Hostname for the TLS certificate check.
+    cve_id:
+      type: string
+      description: CVE identifier, or a list of up to 10.
+    target:
+      type: string
+      description: Dependencies or code to review.
+    bin:
+      type: string
+      description: First 6 to 8 digits of a card number.
+    card_number:
+      type: string
+      description: Optional full card number.
+    iban:
+      type: string
+      description: Optional IBAN.
+    routing:
+      type: string
+      description: Optional ABA routing number.
+    address:
+      type: string
+      description: Contract address.
+    chain:
+      type: string
+      description: Chain name or id.
+    source:
+      type: string
+      description: Optional Solidity source.
+    subject:
+      type: string
+      description: Facts to assess.
+    transaction:
+      type: string
+      description: Transaction hash or details.
+    exposure:
+      type: string
+      description: internet-facing or internal.
+
+output_schema:
+  type: object
+  description: Fields depend on the endpoint called; a field that does not apply is left out.
+  properties:
+    hash:
+      type: string
+    hash_type:
+      type: string
+    malicious:
+      type: boolean
+    verdict:
+      type: string
+    detections:
+      type: number
+    flagged_by:
+      type: string
+    sources_checked:
+      type: string
+    sources_count:
+      type: number
+    av_detection_pct:
+      type: number
+    registry_last_seen:
+      type: string
+    file_name:
+      type: string
+    known_file:
+      type: boolean
+    checked_at:
+      type: string
+    answer:
+      type: string
+    confidence:
+      type: number
+    reason:
+      type: string
+    url:
+      type: string
+    host:
+      type: string
+    domain_resolves:
+      type: boolean
+    summary:
+      type: string
+    final_url:
+      type: string
+    safe:
+      type: boolean
+    redirects:
+      type: number
+    http_status:
+      type: number
+    https:
+      type: boolean
+    fetch_error:
+      description: null when not available
+    unsafe_reasons:
+      type: string
+    domain:
+      type: string
+    record_type:
+      type: string
+    query_name:
+      type: string
+    query_type:
+      type: string
+    lookup_ok:
+      type: boolean
+    dns_status:
+      type: string
+    rcode:
+      type: number
+    dkim_selectors_checked:
+      description: null when not available
+    dkim_selectors_found:
+      description: null when not available
+    records:
+      type: string
+    record_count:
+      type: number
+    resolvers:
+      type: number
+    resolvers_agree:
+      type: boolean
+    mx:
+      type: string
+    spf:
+      type: string
+    spf_all:
+      type: string
+    dmarc:
+      type: string
+    dmarc_policy:
+      type: string
+    ip:
+      type: string
+    country:
+      description: string, or null when not available
+    country_code:
+      description: string, or null when not available
+    region:
+      description: string, or null when not available
+    city:
+      description: string, or null when not available
+    latitude:
+      description: number, or null when not available
+    longitude:
+      description: number, or null when not available
+    isp:
+      description: string, or null when not available
+    source:
+      type: string
+    sources_agree_country:
+      type: number
+    sources_agree_city:
+      type: number
+    other_readings:
+      type: string
+    is_public:
+      type: boolean
+    resolved_from:
+      description: null when not available
+    anycast:
+      type: boolean
+    name:
+      type: string
+    has_record:
+      type: boolean
+    ttl:
+      description: number, or null when not available
+    resolver_names:
+      type: string
+    port:
+      type: number
+    certificate_valid:
+      type: boolean
+    hostname_match:
+      description: boolean, or null when not available
+    trusted_chain:
+      description: boolean, or null when not available
+    chain_error:
+      description: null when not available
+    expired:
+      description: boolean, or null when not available
+    days_left:
+      description: number, or null when not available
+    issuer:
+      description: string, or null when not available
+    issuer_cn:
+      type: string
+    subject:
+      description: string, or null when not available
+    valid_from:
+      description: string, or null when not available
+    valid_to:
+      description: string, or null when not available
+    tls_protocol:
+      description: string, or null when not available
+    error:
+      description: string, or null when not available
+    indicator:
+      type: string
+    indicator_type:
+      type: string
+    detail:
+      type: string
+
+    ip_version:
+      type: number
+    risk_score:
+      description: number, or null when not available
+    reputation:
+      type: string
+    cve_id:
+      type: string
+    cvss_base_score:
+      description: number, or null when not available
+    cvss_version:
+      description: string, or null when not available
+    cvss_severity:
+      description: string, or null when not available
+    cvss_vector:
+      description: string, or null when not available
+    cvss_basis:
+      type: string
+    epss_probability:
+      description: number, or null when not available
+    epss_percentile:
+      description: number, or null when not available
+    in_cisa_kev:
+      description: boolean, or null when not available
+    kev_date_added:
+      description: string, or null when not available
+    kev_ransomware_use:
+      type: boolean
+    priority:
+      type: string
+    exposure:
+      type: string
+    count:
+      type: number
+    ranking:
+      type: string
+    unscored:
+      type: string
+    description:
+      description: string, or null when not available
+    epss_available:
+      type: boolean
+    kev_available:
+      type: boolean
+    latency_ms:
+      description: number, or null when not available
+    dns_ms:
+      description: number, or null when not available
+    connect_ms:
+      description: number, or null when not available
+    tls_ms:
+      description: number, or null when not available
+    ttfb_ms:
+      description: number, or null when not available
+    server:
+      description: string, or null when not available
+    tls_valid:
+      description: boolean, or null when not available
+    cert_days_left:
+      description: number, or null when not available
+    check_location:
+      type: string
+    history:
+      type: string
+    note:
+      type: string
+    is_up:
+      type: boolean
+    state:
+      type: string
+    healthy:
+      type: boolean
+    content_type:
+      description: string, or null when not available
+    valid_json:
+      description: boolean, or null when not available
+    json_top_level_keys:
+      description: number, or null when not available
+    reported_status:
+      description: string, or null when not available
+    body_bytes:
+      description: number, or null when not available
+    body_truncated:
+      description: boolean, or null when not available
+    problems:
+      type: string
+    vulnerability_count:
+      type: number
+    dependency_vulnerabilities:
+      type: number
+    code_findings:
+      type: number
+    critical_or_high:
+      type: number
+    issues:
+      type: string
+    findings:
+      type: string
+    dependencies_checked:
+      type: number
+    dependency_summary:
+      type: string
+    is_manifest:
+      type: boolean
+    code_lines_scanned:
+      type: number
+    detail_lookups_missing:
+      type: number
+    scope:
+      type: string
+    method:
+      type: string
+    valid:
+      type: boolean
+    account_active:
+      type: string
+    checksum_checked:
+      type: boolean
+    checksum_ok:
+      description: boolean, or null when not available
+    length_ok:
+      description: boolean, or null when not available
+    length:
+      type: number
+    masked:
+      type: string
+    network:
+      description: string, or null when not available
+    issuing_bank:
+      description: string, or null when not available
+    issuing_country:
+      description: string, or null when not available
+    card_type:
+      description: string, or null when not available
+    issuer_lookup:
+      type: string
+    expected_length:
+      description: number, or null when not available
+    country_uses_iban:
+      type: boolean
+    bin:
+      type: string
+    contract_name:
+      description: string, or null when not available
+    compiler:
+      description: string, or null when not available
+    source_origin:
+      type: string
+    files_reviewed:
+      type: number
+    lines_reviewed:
+      type: number
+    solidity_pragmas:
+      type: string
+    safemath_present:
+      type: boolean
+    high:
+      type: number
+    medium:
+      type: number
+    low:
+      type: number
+    info:
+      type: number
+    total_findings:
+      type: number
+    rules_applied:
+      type: number
+    chain_id:
+      type: number
+    proxy:
+      type: boolean
+    implementation:
+      type: string
+    implementation_note:
+      type: string
+    match:
+      description: string, or null when not available
+    risk_level:
+      type: string
+    rules_triggered:
+      type: number
+    signals:
+      type: string
+    facts_read:
+      type: string
+    not_scored:
+      type: string
+    subject_length:
+      type: number
+    ips_checked:
+      type: number
+    chain:
+      type: string
+    screening:
+      type: string
+    block:
+      description: number, or null when not available
+    address:
+      description: string, or null when not available
+semantics:
+  signal_mapping:
+    label_field: answer
+    confidence_field: confidence
+    reason_field: reason
+  supported_intents:
+    - MALWARE_DETECTION_HASH
+    - URL_SAFE_GENERAL
+    - URL_SCAN_VERDICT
+    - EMAIL_SECURITY_GENERAL
+    - IP_GEOLOCATION_GENERAL
+    - DNS_RECORD_LOOKUP_GENERAL
+    - SSL_VERIFICATION_CERT
+    - THREAT_INTELLIGENCE_INDICATOR
+    - THREAT_IP_REPUTATION_GENERAL
+    - VULNERABILITY_TRIAGE_GENERAL
+    - SERVER_UPTIME_MONITOR_GENERAL
+    - API_HEALTH_CHECK_GENERAL
+    - SECURITY_REVIEW_GENERAL
+    - PAYMENT_METHOD_VERIFY_GENERAL
+    - SMART_CONTRACT_AUDIT_GENERAL
+    - FRAUD_RISK_GENERAL
+    - TRANSACTION_RISK_GENERAL
+
+intent_mapping:
+  MALWARE_DETECTION_HASH:
+    endpoint: /malware
+    input:
+      indicator: { from: indicator }
+    output:
+      malicious: { path: malicious }
+  URL_SAFE_GENERAL:
+    endpoint: /url-safe
+    input:
+      url: { from: url }
+    output:
+      url: { path: url }
+      verdict: { path: verdict }
+      detections: { path: detections }
+      summary: { path: summary }
+  URL_SCAN_VERDICT:
+    endpoint: /url-scan
+    input:
+      url: { from: url }
+    output:
+      safe: { path: safe }
+  EMAIL_SECURITY_GENERAL:
+    endpoint: /email-security
+    input:
+      domain: { from: domain }
+      record_type: { from: record_type }
+    output:
+      lookup_ok: { path: lookup_ok }
+  IP_GEOLOCATION_GENERAL:
+    endpoint: /ip-geolocation
+    input:
+      ip: { from: ip }
+    output:
+      ip: { path: ip }
+      country: { path: country }
+      city: { path: city }
+      latitude: { path: latitude }
+      longitude: { path: longitude }
+      isp: { path: isp }
+  DNS_RECORD_LOOKUP_GENERAL:
+    endpoint: /dns
+    input:
+      name: { from: name }
+      record_type: { from: record_type }
+    output:
+      has_record: { path: has_record }
+  SSL_VERIFICATION_CERT:
+    endpoint: /ssl
+    input:
+      host: { from: host }
+    output:
+      certificate_valid: { path: certificate_valid }
+  THREAT_INTELLIGENCE_INDICATOR:
+    endpoint: /threat
+    input:
+      indicator: { from: indicator }
+    output:
+      malicious: { path: malicious }
+  THREAT_IP_REPUTATION_GENERAL:
+    endpoint: /threat-ip
+    input:
+      ip: { from: ip }
+    output:
+      ip: { path: ip }
+      malicious: { path: malicious }
+      reputation: { path: reputation }
+      risk_score: { path: risk_score }
+      detections: { path: detections }
+      flagged_by: { path: flagged_by }
+  VULNERABILITY_TRIAGE_GENERAL:
+    endpoint: /vuln-triage
+    input:
+      cve_id: { from: cve_id }
+      exposure: { from: exposure }
+    output:
+      cve_id: { path: cve_id }
+      cvss_base_score: { path: cvss_base_score }
+      priority: { path: priority }
+      ranking: { path: ranking }
+      epss_probability: { path: epss_probability }
+      in_cisa_kev: { path: in_cisa_kev }
+  SERVER_UPTIME_MONITOR_GENERAL:
+    endpoint: /uptime
+    input:
+      url: { from: url }
+    output:
+      url: { path: url }
+      is_up: { path: is_up }
+      http_status: { path: http_status }
+      latency_ms: { path: latency_ms }
+  API_HEALTH_CHECK_GENERAL:
+    endpoint: /api-health
+    input:
+      url: { from: url }
+    output:
+      url: { path: url }
+      healthy: { path: healthy }
+      http_status: { path: http_status }
+      latency_ms: { path: latency_ms }
+      valid_json: { path: valid_json }
+  SECURITY_REVIEW_GENERAL:
+    endpoint: /security-review
+    input:
+      target: { from: target }
+    output:
+      verdict: { path: verdict }
+      vulnerability_count: { path: vulnerability_count }
+      issues: { path: issues }
+      summary: { path: summary }
+  PAYMENT_METHOD_VERIFY_GENERAL:
+    endpoint: /payment-verify
+    input:
+      bin: { from: bin }
+      card_number: { from: card_number }
+      iban: { from: iban }
+      routing: { from: routing }
+    output:
+      network: { path: network }
+      issuing_bank: { path: issuing_bank }
+      issuing_country: { path: issuing_country }
+      valid: { path: valid }
+      card_type: { path: card_type }
+  SMART_CONTRACT_AUDIT_GENERAL:
+    endpoint: /contract-audit
+    input:
+      address: { from: address }
+      chain: { from: chain }
+      source: { from: source }
+    output:
+      address: { path: address }
+      verdict: { path: verdict }
+      vulnerability_count: { path: vulnerability_count }
+      findings: { path: findings }
+      summary: { path: summary }
+  FRAUD_RISK_GENERAL:
+    endpoint: /fraud-risk
+    input:
+      subject: { from: subject }
+    output:
+      risk_level: { path: risk_level }
+      risk_score: { path: risk_score }
+      signals: { path: signals }
+      summary: { path: summary }
+  TRANSACTION_RISK_GENERAL:
+    endpoint: /tx-risk
+    input:
+      transaction: { from: transaction }
+    output:
+      risk_level: { path: risk_level }
+      risk_score: { path: risk_score }
+      signals: { path: signals }
+      summary: { path: summary }

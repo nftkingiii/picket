@@ -11,12 +11,21 @@ import { createLive, type Requester } from "./live.ts";
 import { createVuln } from "./vuln.ts";
 import { createIpFeeds, createKev, createThreat } from "./threat.ts";
 import { createUrl } from "./url.ts";
+import { createPayment } from "./payment.ts";
+import { createSecurityReview } from "./secreview.ts";
+import { createContract } from "./contract.ts";
+import { createRisk } from "./risk.ts";
 
 export const defaultCtx = (): Ctx => ({
   fetch: (url, init) => fetch(url, init),
   now: () => Date.now(),
   timeoutMs: 6000,
 });
+
+/** Routes that take pasted code, manifests or case details may carry longer values. */
+const LONG: Record<string, number> = { "/security-review": 20_000, "/contract-audit": 20_000, "/fraud-risk": 4_000, "/tx-risk": 4_000 };
+
+const SUMMARY = new Set(["/security-review", "/contract-audit", "/fraud-risk", "/tx-risk"]);
 
 export interface Deps {
   resolve?: Resolve;
@@ -37,6 +46,10 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
   const vuln = createVuln(ctx, kev);
   const live = createLive(ctx, deps.request);
   const threat = createThreat(ctx, { ipFeeds, kev, hash, urlSafe: url.safe });
+  const payment = createPayment(ctx);
+  const review = createSecurityReview(ctx);
+  const contract = createContract(ctx);
+  const risk = createRisk(ctx, ipFeeds);
   const p = (q: URLSearchParams, ...ks: string[]): string => ks.map((k) => q.get(k)).find((v) => v) ?? "";
 
   const routes: Record<string, (q: URLSearchParams) => Promise<Record<string, unknown>>> = {
@@ -51,19 +64,26 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
     "/vuln-triage": (q) => vuln(p(q, "cve_ids", "cve_id", "cve"), p(q, "exposure")),
     "/uptime": (q) => live.uptime(p(q, "url", "host", "domain")),
     "/api-health": (q) => live.apiHealth(p(q, "url", "endpoint", "api")),
+    "/payment-verify": (q) => payment({ bin: p(q, "bin"), card: p(q, "card_number", "card", "number", "pan"), iban: p(q, "iban"), routing: p(q, "routing", "aba", "routing_number") }),
+    "/security-review": (q) => review(p(q, "target", "dependencies", "code", "package")),
+    "/contract-audit": (q) => contract(p(q, "address", "contract", "target"), p(q, "chain", "network", "chain_id"), p(q, "source", "code")),
+    "/fraud-risk": (q) => risk.fraud(p(q, "subject", "details")),
+    "/tx-risk": (q) => risk.tx(p(q, "transaction", "tx", "hash", "tx_hash")),
     "/threat": (q) => threat(p(q, "indicator", "ip", "domain", "url", "hash")),
   };
 
   async function handle(path: string, query: URLSearchParams): Promise<Reply> {
     const route = routes[path];
     if (!route) return { status: 404, body: { error: "not_found" } };
+    const cap = LONG[path] ?? 512;
     for (const v of query.values()) {
-      if (v.length > 512) return { status: 400, body: { error: "param_too_long", max: 512 } };
+      if (v.length > cap) return { status: 400, body: { error: "param_too_long", max: cap } };
     }
     try {
       const body = await route(query);
       const e = explain(path, body);
-      return { status: 200, body: { ...body, ...e, confidence: Math.round(e.confidence * 100) / 100 } };
+      const summary = SUMMARY.has(path) ? { summary: body.summary ?? e.answer } : {};
+      return { status: 200, body: { ...body, ...summary, ...e, confidence: Math.round(e.confidence * 100) / 100 } };
     } catch (e) {
       if (e instanceof HttpError) return { status: e.status, body: { error: e.code, ...e.extra } };
       return { status: 502, body: { error: "upstream_failure" } };

@@ -129,6 +129,37 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
         confidence: b.error ? 0.75 : 0.9,
         reason: `A live GET: healthy needs a 2xx answer, a body that parses as JSON when it looks like JSON, and no failing status field in it. ${b.content_type ? `Content type ${b.content_type}.` : "No content type."} No history is held.`,
       };
+    case "/payment-verify": {
+      const what = b.method === "iban" ? "IBAN" : b.method === "aba_routing" ? "ABA routing number" : b.method === "card_number" ? "card number" : "BIN";
+      const chk = b.method === "bin"
+        ? `The BIN ${b.valid ? "belongs to a recognised card network" : "does not match a recognised card network"}${b.network ? ` (${b.network})` : ""}${b.issuing_bank ? `, issued by ${b.issuing_bank}` : ""}${b.issuing_country ? `, ${b.issuing_country}` : ""}. ${b.issuer_lookup === "unavailable" ? " Issuer details could not be looked up just now." : ""} No checksum can be tested from a BIN alone.`
+        : b.valid ? `The ${what} ${b.masked} is structurally valid: the checksum passes${b.length_ok === true ? " and the length is right" : ""}${b.network && b.method === "card_number" ? ` (${b.network})` : ""}.`
+        : `The ${what} ${b.masked} is NOT structurally valid: ${b.checksum_ok === false ? "the checksum fails" : ""}${b.checksum_ok === false && b.length_ok === false ? " and " : ""}${b.length_ok === false ? `the length (${b.length}) is wrong${b.expected_length ? ` (expected ${b.expected_length})` : ""}` : ""}.`;
+      return { answer: `${chk} This is a structural check only; it does not show that an account or card exists, is active or has funds.`, confidence: b.method === "bin" ? 0.75 : 0.95, reason: `Checked by the standard ${b.method === "iban" ? "ISO 7064 mod-97 and the country's IBAN length" : b.method === "aba_routing" ? "ABA 3-7-1 weighted checksum" : b.method === "card_number" ? "Luhn checksum and the network's length rules" : "card-network prefix tables"}. ${b.issuer_lookup ? `Issuer data: ${b.issuer_lookup}. ` : ""}Nothing was stored or logged.` };
+    }
+    case "/security-review":
+      return {
+        answer: b.vulnerability_count === 0
+          ? `No known problem found: ${b.dependencies_checked ? `${b.dependencies_checked} dependencies have no OSV.dev advisories at the given versions` : ""}${b.dependencies_checked && b.code_lines_scanned ? " and " : ""}${b.code_lines_scanned ? `${b.code_lines_scanned} lines matched none of the built-in rules` : ""}. This is a first pass, not a clean bill of health.`
+          : `${b.verdict}: ${b.vulnerability_count} issue(s), ${b.dependency_vulnerabilities} in dependencies and ${b.code_findings} in code. ${b.dependency_vulnerabilities ? `Dependencies: ${b.dependency_summary}. ` : ""}${b.code_findings ? `Code: ${String(b.findings).split(" | ").slice(0, 6).join("; ")}.` : ""}`,
+        confidence: b.detail_lookups_missing ? 0.7 : b.verdict === "Secure" ? 0.7 : 0.88,
+        reason: `Sources: ${b.sources_checked}. ${b.scope}`,
+      };
+    case "/contract-audit":
+      return {
+        answer: b.total_findings === 0
+          ? `${b.contract_name ?? "The contract"}: no known patterns matched across ${b.files_reviewed} file(s) / ${b.lines_reviewed} lines. This is an automated first pass, not a full audit, and it does not mean the contract is safe.`
+          : `${b.contract_name ?? "The contract"}: ${b.high} high, ${b.medium} medium, ${b.low} low pattern finding(s) in ${b.lines_reviewed} lines. ${String(b.findings).split(" | ").slice(0, 5).join("; ")}. Automated first pass, not a full audit.`,
+        confidence: b.match === "exact_match" || b.match === "perfect" ? 0.7 : 0.6,
+        reason: `Source: ${b.source_origin}${b.compiler ? `, compiler ${b.compiler}` : ""}. ${b.scope}`,
+      };
+    case "/fraud-risk":
+    case "/tx-risk":
+      return {
+        answer: `${b.risk_level} risk (score ${b.risk_score}): ${b.rules_triggered ? `${b.rules_triggered} rule(s) fired. ${String(b.signals).split(" | ").slice(0, 5).join("; ")}.` : "no rule fired on the facts supplied, which is not proof the activity is safe."}`,
+        confidence: b.chain ? 0.85 : 0.6,
+        reason: `${b.method} Facts read: ${b.facts_read}.${b.screening ? ` Screened against ${b.screening}.` : ""}`,
+      };
     default:
       return { answer: "", confidence: 0, reason: "" };
   }

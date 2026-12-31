@@ -57,6 +57,21 @@ Every 200 reply also carries `answer`, `confidence` and `reason`. Errors are 4xx
 - **Private targets are never contacted.** The URL is checked before any socket opens (web schemes, ports 80 and 443, no credentials, no loopback, private, link-local, CGNAT, reserved or IPv4-in-IPv6 address, no `localhost`, `.local` or `.internal` names). Each redirect hop is checked again, and the address is checked a second time inside the socket's own DNS lookup, so a name that answers with a private address on a later lookup is refused. There is no port scanning.
 - **Refuse rather than guess.** A CVE NVD has not scored gets a null score; an unknown CVE is a 404; a CVE list is capped at 10; a host that does not resolve is reported as such.
 
+## Wide set (branch full-coverage, `picket-wide.yaml`)
+
+`picket-wide.yaml` lists the 12 intents of `picket-full.yaml` plus five more. `picket.yaml` and `picket-full.yaml` are unchanged.
+All five are free and keyless, treat supplied text as data (never run, never obeyed), and refuse instead of guessing.
+
+| Intent | Route | What it does and what it will not say |
+| --- | --- | --- |
+| SECURITY_REVIEW_GENERAL | /security-review?target= | Dependencies (name@version, requirements.txt, package.json) go to OSV.dev, grouped by alias. Code and config go through 22 pattern rules with severity, CWE and line. A secret is shown as four characters and a length. OSV down is a 502, never Secure. A version-less dependency is refused. |
+| PAYMENT_METHOD_VERIFY_GENERAL | /payment-verify?bin= (or card_number, iban, routing) | Structure only: Luhn and length, ABA checksum, IBAN mod-97 and country length. A BIN alone gives only the network and issuer, with no checksum. Always says it does not show an account is active. The number is masked, never logged or stored, and the log shows only parameter lengths. |
+| SMART_CONTRACT_AUDIT_GENERAL | /contract-audit?address=&chain= (or source=) | Verified source from Sourcify (proxies followed), 12 pattern rules plus a reentrancy-order heuristic, with file and line. Unverified is a 404 "not audited". Always an automated first pass. |
+| FRAUD_RISK_GENERAL | /fraud-risk?subject= | Rule score from facts in the text, each rule named with its weight, combined as 1 - product(1 - weight). IPs in the text are checked on the IP feeds, and a feed that did not load is a 502. Too few facts is a 422. LOW means no rule fired. |
+| TRANSACTION_RISK_GENERAL | /tx-risk?transaction= | An Ethereum or Bitcoin hash is read from a public node and screened against the OFAC sanctioned-address list (0xB10C mirror). Text details use the fraud rules. List or node unavailable is a 502. |
+
+Long values are allowed on these routes only (20,000 characters for review and audit, 4,000 for risk).
+
 ## Sources tried and not used
 
 - URLhaus and MalwareBazaar (abuse.ch): need an Auth-Key since 21 Oct 2026.
