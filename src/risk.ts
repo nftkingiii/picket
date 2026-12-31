@@ -10,6 +10,20 @@ const MAJOR = new Set(["usd", "eur", "gbp", "$", "€", "£", "us$", "dollars", 
 const NUM = (s: string) => Number(s.replace(/,/g, ""));
 const WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20 };
 const NEG = /\b(?:no|not|without|never|none|zero|isn'?t|wasn'?t|aren'?t|hasn'?t|haven'?t|didn'?t|doesn'?t|free of|absence of|nothing)\b/;
+/** Words that are themselves a subject: a negation never reaches past one ("no VPN card not present" negates VPN only). */
+const STOP = new Set(["vpn", "proxy", "tor", "chargeback", "chargebacks", "cardnotpresent", "device", "browser", "payee", "beneficiary", "recipient", "email", "attempts", "cvv", "avs", "order", "orders", "payment", "payments", "transfer", "transfers", "wire", "login", "logins"]);
+/** True when a negation word sits directly before position `idx`: at most two plain words in between, none of them a number. "card not present 2 chargebacks" is not negated; "no prior chargebacks" is. */
+function negatedAt(clause: string, idx: number): boolean {
+  const before = clause.slice(Math.max(0, idx - 40), idx);
+  // the nearest negation word is the one that counts
+  const all = [...before.matchAll(/\b(?:no|not|without|never|none|zero|isn'?t|wasn'?t|aren'?t|hasn'?t|haven'?t|didn'?t|doesn'?t|free of|absence of|nothing)\b/g)];
+  const last = all[all.length - 1];
+  if (!last) return false;
+  const between = before.slice(last.index! + last[0].length).split(/\s+/).filter(Boolean);
+  if (between.length > 2) return false;
+  return !between.some((w) => /^\d/.test(w) || w in WORDS || STOP.has(w.toLowerCase()) || NEG_WORD.test(w));
+}
+const NEG_WORD = /^(?:no|not|without|never|none|zero)$/i;
 
 const COUNTRIES: [string, string][] = [
   ["nigeria", "NG"], ["united states", "US"], ["usa", "US"], ["america", "US"], ["united kingdom", "GB"], ["britain", "GB"], ["england", "GB"], ["canada", "CA"], ["ghana", "GH"], ["kenya", "KE"], ["south africa", "ZA"],
@@ -50,8 +64,7 @@ function scan(t: string, re: RegExp): "yes" | "negated" | "no" {
     const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g");
     let m;
     while ((m = g.exec(clause))) {
-      const before = clause.slice(Math.max(0, m.index - 35), m.index);
-      if (NEG.test(before) || NEG.test(m[0]!.slice(0, 12))) negated = true;
+      if (negatedAt(clause, m.index)) negated = true;
       else return "yes";
       if (m[0] === "") g.lastIndex++;
     }
@@ -60,6 +73,7 @@ function scan(t: string, re: RegExp): "yes" | "negated" | "no" {
 }
 
 const RULES: { id: string; w: number; re: RegExp; detail: string; calm: string }[] = [
+  { id: "card-not-present", w: 0.1, re: /\bcardnotpresent\b/, detail: "card-not-present transaction", calm: "card present" },
   { id: "new-payee", w: 0.15, re: /\b(?:new|first[- ]time|unknown|unfamiliar)\s+(?:payee|beneficiary|recipient)\b|\b(?:payee|beneficiary|recipient)\s+(?:was\s+)?(?:added|created)\s+(?:just now|today|\d+\s+(?:minutes?|hours?)\s+ago)|\bnever (?:paid|sent)\b/, detail: "new or unfamiliar payee", calm: "no new payee" },
   { id: "new-device", w: 0.15, re: /\b(?:new|unrecogni[sz]ed|unknown|different)\s+(?:device|browser|phone|handset)\b|\bfirst (?:login|sign-?in) from\b/, detail: "new or unrecognised device", calm: "no new device" },
   { id: "anonymised-connection", w: 0.2, re: /\b(?:vpn|tor exit|tor browser|\btor\b|proxy|anonymi[sz]er)/, detail: "VPN, proxy or Tor", calm: "no VPN, proxy or Tor" },
@@ -87,6 +101,8 @@ const PROTECT: [RegExp, (m: RegExpMatchArray) => string][] = [
 export function extractFacts(text: string): Facts {
   let t = text.slice(0, 4000);
   t = t.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)\b(?=\s+(?:\w+\s+){0,2}?(?:transactions?|payments?|attempts?|transfers?|orders?|purchases?|logins?|failed))/gi, (w) => String(WORDS[w.toLowerCase()]));
+  t = t.replace(/\bcard[- ]not[- ]present\b|\bcnp\b/gi, "cardnotpresent").replace(/\b(device|browser|phone|handset)\s+(?:is\s+|was\s+)?(?:not|isn'?t|wasn'?t)\s+(?:recogni[sz]ed|known|trusted|familiar)\b/gi, "unrecognised $1");
+  t = t.replace(/\b(avs|cvv)\s+(?:did not|didn'?t|does not|doesn'?t|was not|wasn'?t|has not|hasn'?t|never)\s+(?:fail\w*|mismatch\w*)/gi, "$1 passed");
   const lc = t.toLowerCase();
   const hits: Hit[] = [], seen: string[] = [], unscored: string[] = [], protective: string[] = [];
   const hit = (rule: string, weight: number, detail: string) => { hits.push({ rule, weight, detail }); };
@@ -120,7 +136,7 @@ export function extractFacts(text: string): Facts {
   }
   // velocity and failures
   const vel = lc.match(/(\d+)\s+(?:\w+\s+){0,2}?(?:transactions?|payments?|attempts?|transfers?|orders?|purchases?|logins?)\b[^.;]{0,30}?\b(?:within|in|over|inside)\s+(?:the last |about |just |an? )?(\d+)?\s*(minute|min|hour|hr|second|sec|day)s?\b/);
-  if (vel && !NEG.test(lc.slice(Math.max(0, (vel.index ?? 0) - 15), vel.index))) {
+  if (vel && !/\b(?:no|not|without|never)\s*$/.test(lc.slice(0, vel.index ?? 0))) {
     const unit = vel[3]!;
     const span = Number(vel[2] ?? 1) * (/^(?:hour|hr)/.test(unit) ? 60 : /^sec/.test(unit) ? 1 / 60 : /^day/.test(unit) ? 1440 : 1);
     const n = Number(vel[1]);
@@ -128,7 +144,8 @@ export function extractFacts(text: string): Facts {
     if (n >= 5 && span <= 60) hit("velocity", 0.3, `${n} events within ${Math.round(span)} minutes`);
     else if (n >= 3 && span <= 10) hit("velocity", 0.25, `${n} events within ${Math.round(span)} minutes`);
   }
-  const fl = lc.match(/(\d+)\s*(?:failed|declined|rejected|unsuccessful)\s*(?:login|log-in|attempt|payment|transaction|card|password|otp|pin)/);
+  const fls = [...lc.matchAll(/(\d+)\s*(?:failed|declined|rejected|unsuccessful)\s*(?:login|log-in|attempt|payment|transaction|card|password|otp|pin)/g)];
+  const fl = fls.length ? [fls[0]![0], String(Math.max(...fls.map((x) => Number(x[1]))))] : null;
   if (fl) { seen.push(`${fl[1]} failed attempts`); if (Number(fl[1]) >= 3) hit("failed-attempts", 0.25, `${fl[1]} failed attempts`); }
   else if (scan(lc, /\bfailed (?:login|attempt|payment|password)s?\b/) === "negated") protective.push("no failed attempts");
   // time
@@ -158,7 +175,7 @@ export function extractFacts(text: string): Facts {
     else if (s === "negated") protective.push(r.calm);
   }
   if (DISPOSABLE.test(t) && !hits.some((h) => h.rule === "disposable-email")) hit("disposable-email", 0.2, "disposable email domain");
-  for (const [re, label] of PROTECT) { const m = lc.match(re); if (m && !NEG.test(lc.slice(Math.max(0, m.index! - 12), m.index))) protective.push(label(m)); }
+  for (const [re, label] of PROTECT) { const m = lc.match(re); if (m && !negatedAt(lc, m.index!)) protective.push(label(m)); }
   return { hits, seen, unscored, protective: [...new Set(protective)] };
 }
 

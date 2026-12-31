@@ -244,7 +244,7 @@ export function createSecurityReview(ctx: Ctx, fetchFn = ctx.fetch) {
 
     const crit = codeFindings.filter((f) => f.severity === "CRITICAL").length;
     const high = codeFindings.filter((f) => f.severity === "HIGH").length + issues.filter((x) => x.label.match(/^(CVE|GHSA|PYSEC|GO|RUSTSEC|MAL)/) && x.sev >= 3).length;
-    const verdict = crit > 0 || high > 0 ? "Insecure" : vulnCount > 0 ? "Needs changes" : unchecked.length ? "Incomplete" : "Secure";
+    const verdict = crit > 0 || high > 0 ? "Insecure" : vulnCount > 0 ? "Needs changes" : unchecked.length ? "Needs changes" : "Secure";
     issues.sort((a, b) => b.sev - a.sev);
     const lineList = codeFindings.sort((a, b) => SEV_RANK[b.severity]! - SEV_RANK[a.severity]! || a.line - b.line);
     return {

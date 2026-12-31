@@ -377,9 +377,78 @@ test("security review: every pinned package on a line is checked, and one that w
   assert.equal(prose.status, 400);
   assert.equal(prose.body.error, "version_required");
   const mixed = await ask("express@4.18.2\nflask");
-  assert.equal(mixed.body.verdict, "Incomplete");
+  assert.equal(mixed.body.verdict, "Needs changes");
   assert.match(mixed.body.answer, /Not checked.*flask/);
   const pkg = await ask(JSON.stringify({ dependencies: { express: "4.18.2", left: "latest" } }));
-  assert.equal(pkg.body.verdict, "Incomplete");
+  assert.equal(pkg.body.verdict, "Needs changes");
   assert.equal((await ask("function add(a,b){return a+b}")).body.verdict, "Secure");
+});
+
+// ---------- negation applies only to its own words
+
+const NOPUNCT: [string, string[], string[]][] = [
+  ["$4800 card not present 2 chargebacks", ["chargeback-history", "card-not-present"], []],
+  ["card not present 3 chargebacks $200", ["chargeback-history", "card-not-present"], []],
+  ["no prior history 3 chargebacks", ["chargeback-history"], []],
+  ["not a new customer 12 failed attempts", ["failed-attempts"], ["new-account"]],
+  ["device not recognised no chargebacks", ["new-device"], ["chargeback-history"]],
+  ["device not recognised and a VPN", ["new-device", "anonymised-connection"], []],
+  ["no VPN card not present $90", ["card-not-present"], ["anonymised-connection"]],
+  ["without a VPN new device 4 failed login attempts", ["new-device", "failed-attempts"], ["anonymised-connection"]],
+  ["no chargebacks no VPN new payee $3000 wire", ["new-payee", "hard-to-reverse-channel"], ["chargeback-history", "anonymised-connection"]],
+  ["not present in the store 2 chargebacks $80", ["chargeback-history"], []],
+  ["customer not present 5 orders in 10 minutes", ["velocity"], []],
+  ["no recorded prior chargebacks usual device $25", [], ["chargeback-history"]],
+  ["never had a chargeback usual device $25", [], ["chargeback-history"]],
+  ["no history of chargebacks and no VPN $40", [], ["chargeback-history", "anonymised-connection"]],
+  ["isn't a new customer 2 chargebacks", ["chargeback-history"], ["new-account"]],
+  ["not on a VPN but on a new device", ["new-device"], ["anonymised-connection"]],
+  ["no failed attempts card not present 1 chargeback", ["chargeback-history", "card-not-present"], ["failed-attempts"]],
+  ["zero chargebacks disposable email", ["disposable-email"], ["chargeback-history"]],
+  ["no disposable email VPN 6 orders in 30 minutes", ["anonymised-connection", "velocity"], ["disposable-email"]],
+  ["billing and shipping address do not match 2 chargebacks", ["address-mismatch", "chargeback-history"], []],
+  ["without any chargebacks card not present 2 failed attempts and 3 failed login attempts", ["card-not-present", "failed-attempts"], ["chargeback-history"]],
+  ["not verified 3 chargebacks", ["chargeback-history"], []],
+];
+test("negation: only the words it belongs to, with or without commas, for fraud-risk and tx-risk", async () => {
+  const app = mk([]);
+  for (const path of ["/fraud-risk", "/tx-risk"]) {
+    const key = path === "/fraud-risk" ? "subject" : "transaction";
+    for (const [text, has, not] of NOPUNCT) {
+      const r = await get(app, path, `${key}=` + encodeURIComponent(text));
+      assert.equal(r.status, 200, `${path} ${text}`);
+      const sig = String((r.body as any).signals);
+      for (const h of has) assert.match(sig, new RegExp(h), `${path} "${text}" should fire ${h}: ${sig}`);
+      for (const n of not) assert.ok(!new RegExp(n).test(sig), `${path} "${text}" should not fire ${n}: ${sig}`);
+    }
+  }
+  const b = (await get(app, "/tx-risk", "transaction=" + encodeURIComponent("$4800 card not present 2 chargebacks"))).body as any;
+  assert.notEqual(b.risk_level, "LOW");
+  assert.ok(b.risk_score >= 0.25, String(b.risk_score));
+});
+
+// ---------- only allowed grades
+
+test("grades: every route returns only the values the intent definitions allow", async () => {
+  const VERDICT = new Set(["Secure", "Needs changes", "Insecure"]), LEVEL = new Set(["LOW", "MEDIUM", "HIGH", "CRITICAL"]), URLV = new Set(["Safe", "Suspicious", "Malicious", "Unknown"]);
+  const app = mk([...osv({ lodash: ["GHSA-aaaa"], express: [] }), [/openphish|phishing|cert\.pl|surbl|cloudflare-dns|urlhaus|phish\.co/, () => text("")]]);
+  const reviews = ["lodash@4.17.15", "express@4.18.2", "lodash 4.17.15\nleftpad", "const a = 1;", "eval(x); password = 'abcdef123456'", "express@4.18.2\nlodash", "django==2.2 and flask", "{\"dependencies\":{\"express\":\"4.18.2\",\"left-pad\":\"*\"}}", "x = 1\ny = 2", "AKIAIOSFODNN7EXAMPLE"];
+  for (const t of reviews) {
+    const r = await get(app, "/security-review", "target=" + encodeURIComponent(t));
+    if (r.status === 200) assert.ok(VERDICT.has((r.body as any).verdict), `${t} -> ${(r.body as any).verdict}`);
+  }
+  const unver = (await get(app, "/security-review", "target=" + encodeURIComponent("express@4.18.2\nlodash"))).body as any;
+  assert.equal(unver.verdict, "Needs changes");
+  assert.match(unver.answer, /lodash/);
+  assert.match(unver.answer, /Not checked \(no exact version given\)/);
+  const facts = ["", "Customer for 6 years, usual device, $20", "$4800 card not present 2 chargebacks", "Urgent wire $20,000 to a new payee, CVV failed, 8 transfers in 5 minutes, VPN", "no VPN", "new account 1 minute ago disposable email VPN CVV failed 9 orders in 5 minutes gift cards AnyDesk"];
+  for (const f of facts) for (const [path, key] of [["/fraud-risk", "subject"], ["/tx-risk", "transaction"]] as const) {
+    const r = await get(app, path, `${key}=` + encodeURIComponent(f));
+    if (r.status === 200) assert.ok(LEVEL.has((r.body as any).risk_level), `${path} ${f}`);
+  }
+  assert.equal(((await get(mk([ofacList, rpcRoute({ from: "0x" + "22".repeat(20), to: SANCT, value: "0x0", input: "0x", blockNumber: "0x10" }, { status: "0x1" })]), "/tx-risk", "transaction=" + HASH)).body as any).risk_level, "CRITICAL");
+  for (const u of ["example.com", "http://phish.example/x", "8.8.8.8"]) {
+    const r = await get(app, "/url-safe", "url=" + encodeURIComponent(u));
+    if (r.status === 200) assert.ok(URLV.has((r.body as any).verdict), `${u} -> ${(r.body as any).verdict}`);
+  }
 });

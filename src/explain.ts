@@ -145,10 +145,10 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
     }
     case "/security-review":
       return {
-        answer: (b.verdict === "Incomplete" ? "Incomplete, no verdict: some packages could not be checked. " : "") + (b.vulnerability_count === 0
+        answer: (b.verdict === "Needs changes" && b.vulnerability_count === 0 ? "Needs changes: some packages could not be checked because no exact version was given, so the review is incomplete. " : "") + (b.vulnerability_count === 0
           ? `No known problem found: ${b.dependencies_checked ? `${b.dependencies_checked} dependencies have no OSV.dev advisories at the given versions` : ""}${b.dependencies_checked && b.code_lines_scanned ? " and " : ""}${b.code_lines_scanned ? `${b.code_lines_scanned} lines matched none of the built-in rules` : ""}. This is a first pass, not a clean bill of health.`
           : `${b.verdict}: ${b.vulnerability_count} issue(s), ${b.dependency_vulnerabilities} in dependencies and ${b.code_findings} in code. ${b.dependency_vulnerabilities ? `Dependencies: ${b.dependency_summary}. Advisories include ${String(b.issues).split(", ").filter((x) => !x.startsWith("CWE-")).slice(0, 5).join(", ")}. ` : ""}${b.code_findings ? `Code: ${String(b.findings).split(" | ").slice(0, 6).join("; ")}.` : ""}`) + (b.dependencies_not_checked && b.dependencies_not_checked !== "none" ? ` Not checked (no exact version given): ${b.dependencies_not_checked}.` : ""),
-        confidence: b.verdict === "Incomplete" ? 0.4 : b.detail_lookups_missing ? 0.7 : b.verdict === "Secure" ? 0.7 : 0.88,
+        confidence: b.verdict === "Needs changes" && b.vulnerability_count === 0 ? 0.4 : b.detail_lookups_missing ? 0.7 : b.verdict === "Secure" ? 0.7 : 0.88,
         reason: `Sources: ${b.sources_checked}. ${b.scope}`,
       };
     case "/contract-audit":
