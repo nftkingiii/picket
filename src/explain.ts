@@ -162,7 +162,7 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
     case "/fraud-risk":
     case "/tx-risk":
       return {
-        answer: `${b.risk_level} risk (score ${b.risk_score}): ${b.rules_triggered ? `${b.rules_triggered} rule(s) fired. ${String(b.signals).split(" | ").slice(0, 5).join("; ")}.` : "no rule fired on the facts supplied, which is not proof the activity is safe."}`,
+        answer: `${b.risk_level} risk (score ${b.risk_score}): ${b.rules_triggered ? `${b.rules_triggered} rule(s) fired. ${String(b.signals).split(" | ").slice(0, 5).join("; ")}.` : `no rule fired on the facts supplied.${b.low_risk_facts !== "none" ? ` Facts that point to low risk: ${b.low_risk_facts}.` : ""} This is not proof the activity is safe.`}`,
         confidence: b.chain ? 0.85 : 0.6,
         reason: `${b.method} Facts read: ${b.facts_read}.${b.screening ? ` Screened against ${b.screening}.` : ""}`,
       };

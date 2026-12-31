@@ -5,7 +5,23 @@ export interface Finding { rule: string; severity: Sev; cwe: string; line: numbe
 interface Rule { id: string; sev: Sev; cwe: string; what: string; re: RegExp; secret?: boolean; skipComment?: boolean }
 
 /** Shows only enough of a secret to find it: four characters and the length. The full value is never repeated. */
-export const maskSecret = (s: string) => `${s.slice(0, 4)}${s.length > 4 ? "…" : ""}[${s.length} chars]`;
+export const maskSecret = (s: string, reveal = true) => `${reveal ? s.slice(0, 4) : ""}${reveal && s.length > 4 ? "…" : ""}[${s.length} chars]`;
+/** Rules whose first capture group is the secret itself; for the others the whole match is the secret. */
+const GROUP_SECRET = new Set(["hardcoded-password", "url-credentials"]);
+const PREFIXED = new Set(["aws-access-key", "github-token", "slack-token", "stripe-live-key", "google-api-key", "jwt", "private-key"]);
+
+/** Masks every secret on a line, whichever rule is quoting it: all secret patterns, then any long mixed letter-and-digit token as a safety net. */
+export function redactSecrets(line: string): string {
+  let out = line;
+  for (const r of RULES) {
+    if (!r.secret) continue;
+    const g = new RegExp(r.re.source, r.re.flags.includes("g") ? r.re.flags : r.re.flags + "g");
+    out = out.replace(g, (m: string, g1?: unknown) => (GROUP_SECRET.has(r.id) && typeof g1 === "string" && g1 ? m.replace(g1, maskSecret(g1, false)) : maskSecret(m, PREFIXED.has(r.id))));
+  }
+  // safety net: long opaque tokens (letters and digits mixed) that no rule named
+  out = out.replace(/(?<![\w\[])[A-Za-z0-9+\/_=-]{20,}(?![\w\]])/g, (t) => (/[A-Za-z]/.test(t) && /\d/.test(t) && !/^\d+$/.test(t) ? maskSecret(t, false) : t));
+  return out;
+}
 
 export const RULES: Rule[] = [
   { id: "aws-access-key", sev: "CRITICAL", cwe: "CWE-798", what: "hard-coded AWS access key id", re: /\b(AKIA|ASIA)[0-9A-Z]{16}\b/, secret: true },
@@ -43,10 +59,10 @@ export function scanCode(src: string): { findings: Finding[]; lines: number } {
       if (r.skipComment && COMMENT.test(text)) continue;
       const m = r.re.exec(text);
       if (!m) continue;
-      const hit = m[1] ?? m[0];
+      const hit = GROUP_SECRET.has(r.id) ? m[1] ?? m[0] : m[0];
       // obvious placeholders are not secrets
       if (r.secret && /^(?:x{3,}|\*{3,}|changeme|change_me|your[_-]?\w*|example|dummy|test|password|secret|<.*>|\$\{.*\}|process\.env.*|env\..*)$/i.test(hit)) continue;
-      findings.push({ rule: r.id, severity: r.sev, cwe: r.cwe, line: i + 1, what: r.what, shown: r.secret ? maskSecret(hit) : text.trim().slice(0, 80) });
+      findings.push({ rule: r.id, severity: r.sev, cwe: r.cwe, line: i + 1, what: r.what, shown: r.secret ? maskSecret(hit, PREFIXED.has(r.id)) : redactSecrets(text.trim()).slice(0, 80) });
     }
   });
   return { findings, lines: lines.length };
@@ -98,10 +114,24 @@ interface OsvVuln { id: string; aliases?: string[]; summary?: string; database_s
 const SEV_RANK: Record<string, number> = { CRITICAL: 4, HIGH: 3, MODERATE: 2, MEDIUM: 2, LOW: 1 };
 
 export function createSecurityReview(ctx: Ctx, fetchFn = ctx.fetch) {
+  /** One attempt, then one retry if it failed. Each attempt gets up to 8 s and the pair at most 14 s. A persistent failure still ends in a refusal. */
   async function post(url: string, body: unknown): Promise<any> {
-    const r = await fetchFn(url, { method: "POST", headers: { "content-type": "application/json", "user-agent": UA }, body: JSON.stringify(body), signal: AbortSignal.timeout(Math.max(ctx.timeoutMs, 10_000)) });
-    if (!r.ok) throw new Error(`http_${r.status}`);
-    return r.json();
+    const started = Date.now();
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const left = 14_000 - (Date.now() - started);
+      if (left < 1500) break;
+      try {
+        const r = await fetchFn(url, { method: "POST", headers: { "content-type": "application/json", "user-agent": UA }, body: JSON.stringify(body), signal: AbortSignal.timeout(Math.min(Math.max(ctx.timeoutMs, 8000), left)) });
+        if (r.status >= 400 && r.status < 500 && r.status !== 429) throw Object.assign(new Error(`http_${r.status}`), { final: true });
+        if (!r.ok) throw new Error(`http_${r.status}`);
+        return await r.json();
+      } catch (e) {
+        lastErr = e;
+        if ((e as { final?: boolean }).final) break;
+      }
+    }
+    throw lastErr ?? new Error("osv_failed");
   }
   async function get(url: string): Promise<any> {
     const r = await fetchFn(url, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(ctx.timeoutMs) });
@@ -166,7 +196,7 @@ export function createSecurityReview(ctx: Ctx, fetchFn = ctx.fetch) {
       for (const id of all) { const g = find(id); groups.set(g, [...(groups.get(g) ?? []), id]); }
       for (const [d, ids] of o.perDep) {
         const gs = new Set(ids.map(find));
-        if (gs.size) depLines.push(`${d.name}@${d.version}${d.range ? " (lower bound of a range)" : ""}: ${gs.size}`);
+        if (gs.size) depLines.push(`${redactSecrets(d.name)}@${d.version}${d.range ? " (lower bound of a range)" : ""}: ${gs.size}`);
       }
       for (const ids of groups.values()) {
         const det = ids.map((i) => o.details.get(i)).filter(Boolean) as OsvVuln[];

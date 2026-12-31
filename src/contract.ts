@@ -1,4 +1,5 @@
 import { HttpError, UA, iso, type Ctx } from "./core.ts";
+import { redactSecrets } from "./secreview.ts";
 
 const CHAINS: Record<string, number> = { ethereum: 1, eth: 1, mainnet: 1, sepolia: 11155111, optimism: 10, op: 10, bsc: 56, bnb: 56, binance: 56, gnosis: 100, polygon: 137, matic: 137, pol: 137, base: 8453, arbitrum: 42161, arb: 42161, avalanche: 43114, avax: 43114, linea: 59144, scroll: 534352, zksync: 324 };
 export const chainId = (c: string): number | null => (/^\d+$/.test(c) ? Number(c) : CHAINS[c.toLowerCase()] ?? null);
@@ -49,14 +50,14 @@ export function auditSource(files: Record<string, string>): { findings: CFinding
     ls.forEach((l, i) => {
       const pm = l.match(/pragma\s+solidity\s+([^;]+);/);
       if (pm) pragmas.add(pm[1]!.trim());
-      for (const r of CRULES) if (r.re.test(l)) findings.push({ rule: r.id, severity: r.sev, file, line: i + 1, what: r.what, code: l.trim().slice(0, 100) });
+      for (const r of CRULES) if (r.re.test(l)) findings.push({ rule: r.id, severity: r.sev, file, line: i + 1, what: r.what, code: redactSecrets(l.trim()).slice(0, 100) });
       // reentrancy heuristic: a value-sending external call followed by a state write in the same function
       if (/\bfunction\b/.test(l)) { fnStart = i; callLine = -1; depth = 0; }
       depth += (l.match(/\{/g) ?? []).length - (l.match(/\}/g) ?? []).length;
       if (fnStart >= 0) {
         if (/\.call\s*\{\s*value|\.call\.value\s*\(|\.call\s*\(\s*""|\.call\s*\(\s*abi/.test(l) && callLine < 0) callLine = i;
         else if (callLine >= 0 && /^\s*[\w.]+(?:\[[^\]]*\])*\s*(?:-=|\+=|=)(?!=)\s*[^;]+;/.test(l) && !/^\s*(?:bool|uint\d*|bytes\d*|address)\b/.test(l.trim()) && !/\(\s*bool\b/.test(l)) {
-          findings.push({ rule: "reentrancy-order", severity: "HIGH", file, line: callLine + 1, what: `external value call at line ${callLine + 1} is followed by a state write at line ${i + 1} (checks-effects-interactions order; heuristic, a guard may exist)`, code: ls[callLine]!.trim().slice(0, 100) });
+          findings.push({ rule: "reentrancy-order", severity: "HIGH", file, line: callLine + 1, what: `external value call at line ${callLine + 1} is followed by a state write at line ${i + 1} (checks-effects-interactions order; heuristic, a guard may exist)`, code: redactSecrets(ls[callLine]!.trim()).slice(0, 100) });
           callLine = -1;
         }
         if (depth <= 0 && i > fnStart && /\}/.test(l)) { fnStart = -1; callLine = -1; }

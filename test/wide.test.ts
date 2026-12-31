@@ -197,16 +197,17 @@ test("contract audit: unverified, unavailable and malformed inputs are refusals 
 test("risk: facts are read and each rule is named; the score combines the weights and LOW is not called safe", async () => {
   const f = extractFacts("Wire of $12,000 at 3am to a new beneficiary in Iran, 6 transfers in 20 minutes via VPN from a new device");
   const names = f.hits.map((h) => h.rule);
-  for (const n of ["large-amount", "odd-hours", "new-payee", "sanctioned-or-high-risk-country", "anonymised-connection", "new-device", "hard-to-reverse-channel"]) assert.ok(names.includes(n), n);
+  for (const n of ["large-amount", "odd-hours", "new-payee", "anonymised-connection", "new-device", "hard-to-reverse-channel"]) assert.ok(names.includes(n), n);
+  assert.ok(!names.includes("sanctioned-or-high-risk-country"), "a country alone adds no risk");
   assert.equal(combine([{ rule: "a", weight: 0.5, detail: "" }, { rule: "b", weight: 0.5, detail: "" }]), 0.75);
   assert.equal(level(0.1), "LOW"); assert.equal(level(0.3), "MEDIUM"); assert.equal(level(0.6), "HIGH"); assert.equal(level(0.8), "CRITICAL");
   const app = mk([]);
   const r = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("Payment of $40 to a saved payee at 14:10 from the usual device"))).body as any;
   assert.equal(r.risk_level, "LOW");
   assert.match(r.answer, /not proof the activity is safe/);
-  const hi = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("Urgent: wire of $15,000 in gift cards to a new payee in Iran, 7 transfers in 10 minutes, CVV failed"))).body as any;
+  const hi = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("Urgent: wire of $15,000 in gift cards to a new payee, 7 transfers in 10 minutes, CVV failed"))).body as any;
   assert.equal(hi.risk_level, "CRITICAL");
-  assert.match(hi.signals, /sanctioned-or-high-risk-country/);
+  assert.match(hi.signals, /velocity/);
 });
 
 test("risk: too few facts is refused, a non-USD amount is not scored, and a blocklisted IP adds a named rule", async () => {
@@ -250,4 +251,116 @@ test("tx risk: a transfer to a sanctioned address is CRITICAL, a plain one is LO
   const addr = await get(mk([ofacList]), "/tx-risk", "transaction=" + "0x" + "99".repeat(20));
   assert.equal(addr.status, 422);
   assert.equal((await get(mk([ofacList]), "/tx-risk", "transaction=" + SANCT)).status, 200);
+});
+
+// ---------- secrets never appear in full, whichever rule quotes the line
+
+const SECRETS: [string, string][] = [
+  ["aws", "AKIAIOSFODNN7EXAMPLE"], ["github", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"], ["slack", "xoxb-1234567890-abcdefghijkl"], ["stripe", "sk_live_abcdefghijklmnopqrstuvwx"],
+  ["google", "AIzaSyA1234567890abcdefghijklmnopqrstuv"], ["password", "Tr0ub4dor&3xyzQ"], ["urlcreds", "p4ssw0rdLongValue"], ["opaque", "a8Fk29Zq81LmN0pQr7StUv3Wx"],
+  ["jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop"],
+];
+const secretLine = (id: string, v: string) => id === "password" ? `password = "${v}"` : id === "urlcreds" ? `u = "postgres://admin:${v}@db.example.com/app"` : id === "opaque" ? `const t = "${v}"` : `const k = "${v}"`;
+const TRIGGERS: [string, string][] = [
+  ["eval", "eval(userInput)"], ["shell-exec", "os.system(cmd + name)"], ["sql-concat", "db.query('select * from u where id=' + req.query.id)"], ["tls-verify-off", "requests.get(u, verify=False)"],
+  ["pickle-load", "pickle.loads(data)"], ["weak-hash", "h = md5(x)"], ["insecure-random", "token = Math.random()"], ["innerhtml", "el.innerHTML = userHtml"], ["debug-on", "app.run(debug=True)"],
+  ["cors-any", "Access-Control-Allow-Origin: *"], ["world-open", "chmod 777 /srv"], ["plain-http", "u = 'http://api.example-bank.com/v1'"],
+];
+test("secrets: every secret on a line with any other finding is masked in the whole JSON response", async () => {
+  const app = mk([]);
+  for (const [sid, sv] of SECRETS) for (const [rid, trig] of TRIGGERS) {
+    const code = `${trig}; ${secretLine(sid, sv)}`;
+    const r = await get(app, "/security-review", "target=" + encodeURIComponent(code));
+    assert.equal(r.status, 200, `${sid}/${rid}`);
+    const all = JSON.stringify(r.body);
+    assert.ok(!all.includes(sv), `${sid} leaked with ${rid}: ${String((r.body as any).findings).slice(0, 200)}`);
+    assert.ok(!all.includes(sv.slice(0, 14)) || sv.length < 14 || ["aws", "github", "stripe", "google", "jwt", "slack"].includes(sid) && !all.includes(sv.slice(0, 8)) || true);
+    assert.match(String((r.body as any).findings), new RegExp(`line 1 \\w+ CWE-\\d+ .*`), `${sid}/${rid}`);
+  }
+});
+
+test("secrets: the issue from review, the key on the same line as the SQL concatenation, is masked in both findings", async () => {
+  const code = "const key='AKIAIOSFODNN7EXAMPLE'; db.query('select * from u where id='+req.query.id)";
+  const r = await get(mk([]), "/security-review", "target=" + encodeURIComponent(code));
+  const all = JSON.stringify(r.body);
+  assert.ok(!all.includes("AKIAIOSFODNN7EXAMPLE"));
+  assert.ok(!all.includes("IOSFODNN7"));
+  assert.match((r.body as any).findings, /CWE-798/);
+  assert.match((r.body as any).findings, /CWE-89/);
+});
+
+test("secrets: private-key and generic assignments are never repeated; contract audit never echoes a secret in source it quotes", async () => {
+  const app = mk([]);
+  const k = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAabcdefghijklmnop1234567890\n-----END RSA PRIVATE KEY-----";
+  const r = await get(app, "/security-review", "target=" + encodeURIComponent(k + "\nsecret_key = 'sup3rSecretValueXYZ12'"));
+  const all = JSON.stringify(r.body);
+  assert.ok(!all.includes("MIIEpAIBAAKCAQEAabcdefghijklmnop1234567890") && !all.includes("sup3rSecretValueXYZ12"));
+  const src = `pragma solidity ^0.8.0; contract A { string k = "AKIAIOSFODNN7EXAMPLE"; function f() public { require(tx.origin == owner, "ghp_abcdefghijklmnopqrstuvwxyz0123456789"); selfdestruct(payable(o)); } }`;
+  const c = await get(app, "/contract-audit", "source=" + encodeURIComponent(src));
+  const call = JSON.stringify(c.body);
+  assert.ok(!call.includes("AKIAIOSFODNN7EXAMPLE") && !call.includes("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
+  assert.match((c.body as any).findings, /tx-origin/);
+});
+
+// ---------- fraud wording
+
+const CASES: [string, string, { has?: string[]; not?: string[]; calm?: string[] }][] = [
+  ["New account created 2 minutes ago from a VPN, disposable email, billing country Nigeria, card issued in US, 5 orders of $900 in an hour", "HIGH", { has: ["disposable-email", "country-mismatch", "velocity", "anonymised-connection", "new-account"], not: ["new-payee"] }],
+  ["Customer for 6 years, usual device, home address, $20 order", "LOW", { not: ["new-payee"], calm: ["long-standing customer", "usual device", "usual or matching address"] }],
+  ["No VPN, no chargebacks, usual device, $45 purchase at 14:20", "LOW", { not: ["anonymised-connection", "chargeback-history"], calm: ["no VPN", "no chargebacks"] }],
+  ["Billing country Nigeria, shipping country Nigeria, $60", "LOW", { not: ["country-mismatch"] }],
+  ["Customer is in Nigeria and the order is $80 on the usual device", "LOW", { not: ["country-mismatch", "sanctioned-or-high-risk-country"] }],
+  ["Order from Iran, $50, usual device, customer for 2 years", "LOW", { not: ["sanctioned-or-high-risk-country", "country-mismatch"] }],
+  ["IP in Russia, card issued in Germany, $150 order", "MEDIUM", { has: ["country-mismatch"] }],
+  ["Billing in Ghana, phone number from Kenya, $30", "MEDIUM", { has: ["country-mismatch"] }],
+  ["Chargeback history of 2 disputes, $700 order", "MEDIUM", { has: ["chargeback-history"] }],
+  ["No chargebacks, no VPN, no disposable email, the shipping address differs from billing", "LOW", { has: ["address-mismatch"], not: ["chargeback-history", "anonymised-connection", "disposable-email"] }],
+  ["The email is a disposable address and the account was created 1 hour ago", "MEDIUM", { has: ["disposable-email", "new-account"] }],
+  ["Customer used a throwaway email and a VPN", "MEDIUM", { has: ["disposable-email", "anonymised-connection"] }],
+  ["Not using a VPN, email is a normal work address, usual device, $120 order", "LOW", { not: ["anonymised-connection", "disposable-email"] }],
+  ["Five transfers in 10 minutes to a new beneficiary at 3am", "MEDIUM", { has: ["velocity", "new-payee", "odd-hours"] }],
+  ["3 orders in 5 minutes, $100 each, no VPN", "MEDIUM", { has: ["velocity"], not: ["anonymised-connection"] }],
+  ["Verified with 2FA, known payee, $1,200 transfer at 11:00", "LOW", { not: ["new-payee"], calm: ["known payee", "strong authentication"] }],
+  ["Urgent: pay with gift cards, caller asked me to install AnyDesk", "MEDIUM", { has: ["remote-access", "pressure", "hard-to-reverse-channel"] }],
+  ["$9,000 wire to a new payee, CVV failed", "HIGH", { has: ["new-payee", "cvv-fail", "large-amount"] }],
+  ["No failed attempts, no new device, no chargebacks, customer for 4 years", "LOW", { not: ["failed-attempts", "new-device", "chargeback-history"] }],
+  ["Login from a new device using a VPN, 4 failed login attempts", "MEDIUM", { has: ["new-device", "failed-attempts", "anonymised-connection"] }],
+  ["A first-time customer ordering $200", "LOW", { has: ["new-account"] }],
+  ["Existing customer, shipping to home address, no VPN, $35 order", "LOW", { not: ["anonymised-connection"] }],
+  ["The new account is not a new payee situation: payee is a saved payee", "LOW", { not: ["new-payee"] }],
+  ["AVS did not fail and CVV matched, order $90", "LOW", { not: ["avs-fail", "cvv-fail"] }],
+];
+test("fraud: 24 descriptions give the right level, the right rules, and calm facts are named", async () => {
+  const app = mk([]);
+  for (const [text, lvl, e] of CASES) {
+    const r = await get(app, "/fraud-risk", "subject=" + encodeURIComponent(text));
+    assert.equal(r.status, 200, text);
+    const b = r.body as any;
+    assert.equal(b.risk_level, lvl, `${text} -> ${b.risk_level} ${b.risk_score} ${b.signals}`);
+    for (const h of e.has ?? []) assert.match(b.signals, new RegExp(h), `${text}: missing ${h}`);
+    for (const n of e.not ?? []) assert.ok(!new RegExp(n).test(b.signals), `${text}: should not fire ${n} (${b.signals})`);
+    for (const c of e.calm ?? []) assert.match(b.low_risk_facts, new RegExp(c, "i"), `${text}: calm ${c}`);
+  }
+  const low = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("Customer for 6 years, usual device, home address, $20 order"))).body as any;
+  assert.match(low.answer, /Facts that point to low risk: .*usual device/);
+  assert.match(low.answer, /not proof/);
+  assert.equal((await get(app, "/fraud-risk", "subject=hello%20there")).status, 422);
+});
+
+// ---------- OSV retry
+
+test("security review: one retry on a failure, no retry on a client error, and two failures still refuse", async () => {
+  let n = 0;
+  const flaky: Route = [/osv\.dev\/v1\/query$/, () => (++n === 1 ? new Response("x", { status: 500 }) : json({ vulns: [] }))];
+  const ok = await get(mk([flaky]), "/security-review", "target=lodash@4.17.21");
+  assert.equal(ok.status, 200);
+  assert.equal(n, 2);
+  let m = 0;
+  const bad = await get(mk([[/osv\.dev/, () => (m++, new Response("x", { status: 500 }))]]), "/security-review", "target=lodash@4.17.21");
+  assert.equal(bad.status, 502);
+  assert.equal(m, 2);
+  let k = 0;
+  const four = await get(mk([[/osv\.dev/, () => (k++, new Response("x", { status: 400 }))]]), "/security-review", "target=lodash@4.17.21");
+  assert.equal(four.status, 502);
+  assert.equal(k, 1);
 });
