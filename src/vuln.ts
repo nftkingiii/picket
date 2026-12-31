@@ -54,7 +54,8 @@ export function createVuln(ctx: Ctx, kev: ReturnType<typeof createKev>) {
     if (ids.length > MAX) throw new HttpError(400, "too_many_cves", { max: MAX });
     const exp = /internet|public|external|exposed/i.test(exposure) ? "internet-facing" : /internal|private|intranet|isolated|air/i.test(exposure) ? "internal" : "unstated";
 
-    const [epssRes] = await Promise.allSettled([getJson(ctx, EPSS + ids.join(",")) as Promise<{ data?: { cve: string; epss: string; percentile: string }[] }>]);
+    const askEpss = () => getJson(ctx, EPSS + ids.join(",")) as Promise<{ data?: { cve: string; epss: string; percentile: string }[] }>;
+    const [epssRes] = await Promise.allSettled([askEpss().catch(askEpss)]);
     const epss = new Map<string, { e: number; p: number }>();
     if (epssRes.status === "fulfilled") for (const r of epssRes.value.data ?? []) epss.set(r.cve.toUpperCase(), { e: Number(r.epss), p: Number(r.percentile) });
     const kevOk = (await kev.lookup(ids[0]!)) !== null;
@@ -90,12 +91,16 @@ export function createVuln(ctx: Ctx, kev: ReturnType<typeof createKev>) {
     const priority = (i: Item) => {
       const s = i.cvss.score ?? 0, e = i.epss ?? 0;
       if (i.kev || e >= 0.5 || (s >= 9 && exp === "internet-facing")) return "P1";
+      if (i.problem) return "unrated"; // NVD gave no score: missing is not the same as low
       if (s >= 7 || e >= 0.1) return "P2";
       if (s >= 4) return "P3";
       return "P4";
     };
     const ranked = [...items].sort((a, b) => key(b) - key(a));
     const top = ranked[0]!;
+    // Without KEV or EPSS an exploited CVE looks ordinary (CVE-2017-0144 came out P2), so only a lone, already certain P1 stands.
+    if ((!kevOk || epssRes.status !== "fulfilled") && (ids.length > 1 || priority(top) !== "P1"))
+      throw new HttpError(503, "triage_sources_incomplete", { missing: [kevOk ? "" : "CISA KEV", epssRes.status === "fulfilled" ? "" : "FIRST EPSS"].filter(Boolean).join(", "), hint: "try again shortly" });
     const fmt = (i: Item, n: number) =>
       `#${n} ${i.cve} ${priority(i)} (CVSS ${i.cvss.score ?? "n/a"}${i.cvss.severity ? " " + i.cvss.severity : ""}, EPSS ${i.epss === null ? "n/a" : (i.epss * 100).toFixed(1) + "%"}, KEV ${i.kev === null ? "unknown" : i.kev ? "yes" : "no"})`;
     return {

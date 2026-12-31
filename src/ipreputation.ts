@@ -24,9 +24,9 @@ export function createIpReputation(ctx: Ctx, feeds: ReturnType<typeof createIpFe
       ...common, ip_version: 4, malicious: n > 0, detections: n, sources_count: r.checked.length,
       // 25 points per listing, capped; it counts listings and is not a probability
       risk_score: Math.min(100, n * 25), reputation: n >= 3 ? "high_risk" : n >= 1 ? "listed" : "no_listing_found",
-      flagged_by: r.listed.map((l) => `${l.name} (${l.what})`).join("; ") || "none", sources_checked: r.checked.join(", "),
+      flagged_by: r.listed.map((l) => `${l.name} (${l.what})`).join("; ") || "none", sources_checked: r.checked.join(", ") + (r.missing.length ? ` (not loaded, so not checked: ${r.missing.join(", ")})` : ""),
     };
-    cache.set(ip, body);
+    if (!r.missing.length) cache.set(ip, body);
     return body;
   };
 }

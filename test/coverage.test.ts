@@ -218,7 +218,7 @@ test("vuln-triage: an unscored CVE has a null score and is named, an unknown CVE
   assert.equal((await app("/vuln-triage", q(""))).body.error, "missing_cve_id");
   assert.equal((await app("/vuln-triage", q("cve_ids=" + Array.from({ length: 11 }, (_, i) => `CVE-2023-${1000 + i}`).join(",")))).body.error, "too_many_cves");
   const noEpss = mkApp([...VULN.filter((r) => !/first/.test(String(r[0]))), [/api\.first\.org/, () => json({}, 503)]]);
-  const n = await noEpss("/vuln-triage", q("cve_id=CVE-2023-0002"));
+  const n = await noEpss("/vuln-triage", q("cve_id=CVE-2024-3094"));
   assert.equal(n.body.epss_probability, null);
   assert.equal(n.body.epss_available, false);
   assert.ok((n.body.confidence as number) < 0.7);
@@ -269,4 +269,25 @@ test("every new 200 reply carries answer, confidence and reason with nothing und
     assert.ok((r.body.confidence as number) > 0 && (r.body.confidence as number) <= 1, p);
     assert.ok(!/undefined|NaN/.test(JSON.stringify(r.body)), p);
   }
+});
+
+test("vuln-triage: a missing source never lowers a priority or an order", async () => {
+  const down = (re: RegExp): Route => [re, () => new Response("", { status: 500 })];
+  const noKev = mkApp([down(/known_exploited/), ...VULN]);
+  assert.equal((await noKev("/vuln-triage", q("cve_id=CVE-2023-0002"))).status, 503, "P2 could be P1 if it is in KEV");
+  const sure = await noKev("/vuln-triage", q("cve_id=CVE-2021-44228"));
+  assert.equal(sure.body.priority, "P1", "EPSS alone already makes it P1");
+  assert.equal(sure.body.in_cisa_kev, null);
+  const list = await noKev("/vuln-triage", q("cve_ids=CVE-2021-44228,CVE-2023-0002"));
+  assert.equal(list.status, 503);
+  assert.equal(list.body.missing, "CISA KEV");
+  assert.equal((await mkApp([down(/api\.first\.org/), ...VULN])("/vuln-triage", q("cve_id=CVE-2023-0002"))).status, 503);
+  const noScore = await mkApp([down(/cveId=CVE-2023-0002/), ...VULN])("/vuln-triage", q("cve_ids=CVE-2024-3094,CVE-2023-0002"));
+  assert.match(String(noScore.body.ranking), /CVE-2023-0002 unrated/);
+});
+
+test("threat-ip: a feed that did not load is named beside a clean answer", async () => {
+  const r = await mkApp([[/check\.torproject\.org/, () => new Response("", { status: 500 })]])("/threat-ip", q("ip=8.8.8.8"));
+  assert.equal(r.body.sources_count, 7);
+  assert.match(String(r.body.answer), /not loaded, so not checked: Tor exit list/);
 });

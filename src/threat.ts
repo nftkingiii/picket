@@ -125,7 +125,7 @@ export function createIpFeeds(ctx: Ctx) {
     const v = ip4(ip)!;
     const live = await ready();
     const listed = live.filter((f) => f.ips.has(v) || f.cidrs.some(([n, l]) => l === 0 || v >>> (32 - l) === n >>> (32 - l)));
-    return { checked: live.map((f) => f.name), listed: listed.map((f) => ({ name: f.name, what: f.what })) };
+    return { checked: live.map((f) => f.name), missing: feeds.filter((f) => !live.includes(f)).map((f) => f.name), listed: listed.map((f) => ({ name: f.name, what: f.what })) };
   }
   return { lookup, warm: () => Promise.all(feeds.map(load)) };
 }

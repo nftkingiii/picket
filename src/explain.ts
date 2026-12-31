@@ -101,8 +101,8 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
       return {
         answer: b.malicious
           ? `${b.ip} has a poor reputation: it is listed by ${b.detections} of ${b.sources_count} IP feeds (${b.flagged_by}). Risk score ${b.risk_score}/100, a count of listings and not a probability.`
-          : `No listing found: ${b.ip} is on none of the ${b.sources_count} IP feeds checked (risk score 0/100). This is not proof it is safe.`,
-        confidence: b.malicious ? (b.detections >= 2 ? 0.95 : 0.85) : 0.7,
+          : `No listing found: ${b.ip} is on none of the ${b.sources_count} IP feeds checked (risk score 0/100).${/\((not loaded[^)]*)\)/.test(String(b.sources_checked)) ? ` Some feeds were ${/\((not loaded[^)]*)\)/.exec(String(b.sources_checked))![1]}.` : ""} This is not proof it is safe.`,
+        confidence: b.malicious ? (b.detections >= 2 ? 0.95 : 0.85) : /\(not loaded/.test(String(b.sources_checked)) ? 0.5 : 0.7,
         reason: `Checked ${b.sources_checked}. Absence from public feeds does not clear an address.`,
       };
     case "/vuln-triage":
