@@ -288,12 +288,12 @@ endpoints:
     params:
       query:
         required:
-
-        optional:
           - name: bin
             type: string
             intents: ["*"]
             description: "First 6 to 8 digits of a card number. A full card number or IBAN passed here is checked and masked, never echoed."
+
+        optional:
           - name: card_number
             type: string
             intents: ["*"]
@@ -319,12 +319,12 @@ endpoints:
     params:
       query:
         required:
-
-        optional:
           - name: address
             type: string
             intents: ["*"]
             description: "Contract address (0x…)."
+
+        optional:
           - name: chain
             type: string
             intents: ["*"]
