@@ -12,7 +12,7 @@ import { createVuln } from "./vuln.ts";
 import { createIpFeeds, createKev, createThreat } from "./threat.ts";
 import { createUrl } from "./url.ts";
 import { createPayment } from "./payment.ts";
-import { createSecurityReview } from "./secreview.ts";
+import { createReview } from "./review.ts";
 import { createContract } from "./contract.ts";
 import { createRisk } from "./risk.ts";
 
@@ -55,7 +55,7 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
   const live = createLive(ctx, deps.request);
   const threat = createThreat(ctx, { ipFeeds, kev, hash, urlSafe: url.safe });
   const payment = createPayment(ctx);
-  const review = createSecurityReview(ctx);
+  const review = createReview(ctx);
   const contract = createContract(ctx);
   const risk = createRisk(ctx, ipFeeds);
   const p = (q: URLSearchParams, ...ks: string[]): string => ks.map((k) => q.get(k)).find((v) => v) ?? "";

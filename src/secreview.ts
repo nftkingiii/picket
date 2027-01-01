@@ -1,7 +1,8 @@
 import { HttpError, UA, iso, type Ctx } from "./core.ts";
+import { LEGACY, deepScan, type ProseFinding } from "./reviewdeep.ts";
 
 export type Sev = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
-export interface Finding { rule: string; severity: Sev; cwe: string; line: number; what: string; shown: string }
+export interface Finding { rule: string; severity: Sev; cwe: string; line: number; what: string; shown: string; why?: string; fix?: string; name?: string }
 interface Rule { id: string; sev: Sev; cwe: string; what: string; re: RegExp; secret?: boolean; skipComment?: boolean }
 
 /** Shows only enough of a secret to find it: four characters and the length. The full value is never repeated. */
@@ -62,13 +63,19 @@ export function scanCode(src: string): { findings: Finding[]; lines: number } {
       const hit = GROUP_SECRET.has(r.id) ? m[1] ?? m[0] : m[0];
       // obvious placeholders are not secrets
       if (r.secret && /^(?:x{3,}|\*{3,}|changeme|change_me|your[_-]?\w*|example|dummy|test|password|secret|<.*>|\$\{.*\}|process\.env.*|env\..*)$/i.test(hit)) continue;
-      findings.push({ rule: r.id, severity: r.sev, cwe: r.cwe, line: i + 1, what: r.what, shown: r.secret ? maskSecret(hit, PREFIXED.has(r.id)) : redactSecrets(text.trim()).slice(0, 80) });
+      findings.push({ rule: r.id, severity: r.sev, cwe: r.cwe, line: i + 1, what: r.what, why: LEGACY[r.id]?.why, fix: LEGACY[r.id]?.fix, name: r.what, shown: r.secret ? maskSecret(hit, PREFIXED.has(r.id)) : redactSecrets(text.trim()).slice(0, 80) });
     }
   });
+  // explained rules: a finding from them replaces a plain one for the same line and weakness
+  for (const f of deepScan(src)) {
+    const dup = findings.findIndex((x) => x.line === f.line && (x.cwe === f.cwe || (f.rule === "weak-password-hash" && x.rule === "weak-hash")));
+    const nf = { ...f, shown: redactSecrets(f.shown) };
+    if (dup >= 0) findings[dup] = nf; else findings.push(nf);
+  }
   return { findings, lines: lines.length };
 }
 
-const ECO: Record<string, string> = { npm: "npm", node: "npm", pypi: "PyPI", pip: "PyPI", python: "PyPI", go: "Go", golang: "Go", maven: "Maven", cargo: "crates.io", crates: "crates.io", "crates.io": "crates.io", gem: "RubyGems", rubygems: "RubyGems", nuget: "NuGet", composer: "Packagist", packagist: "Packagist" };
+export const ECO: Record<string, string> = { npm: "npm", node: "npm", pypi: "PyPI", pip: "PyPI", python: "PyPI", go: "Go", golang: "Go", maven: "Maven", cargo: "crates.io", crates: "crates.io", "crates.io": "crates.io", gem: "RubyGems", rubygems: "RubyGems", nuget: "NuGet", composer: "Packagist", packagist: "Packagist" };
 export interface Dep { ecosystem: string; name: string; version: string; range: boolean }
 
 /** name==1.2 or name@1.2, standing on its own (not part of a URL, a path or an email address). */
@@ -193,23 +200,52 @@ export function createSecurityReview(ctx: Ctx, fetchFn = ctx.fetch) {
     return { perDep, details, detailGaps: 0 };
   }
 
-  return async function review(raw: string): Promise<Record<string, unknown>> {
-    const target = raw.replace(/^\uFEFF/, "");
-    if (!target.trim()) throw new HttpError(400, "missing_target");
-    if (target.length > 20_000) throw new HttpError(400, "target_too_long", { max: 20_000 });
-    if (/^\s*https?:\/\/\S+\s*$/i.test(target)) throw new HttpError(400, "site_review_not_supported", { hint: "give dependencies (name@version lines, package.json, requirements.txt) or code or configuration text" });
+  const cmpVer = (a: string, b: string): number => {
+    const pa = a.split(/[.+-]/).map((x) => (/^\d+$/.test(x) ? Number(x) : 0)), pb = b.split(/[.+-]/).map((x) => (/^\d+$/.test(x) ? Number(x) : 0));
+    for (let k = 0; k < Math.max(pa.length, pb.length); k++) { const d = (pa[k] ?? 0) - (pb[k] ?? 0); if (d) return d; }
+    return 0;
+  };
+  /** Every advisory OSV holds for a package name, whatever the version, with the versions that fix each one. */
+  async function advisories(name: string, ecosystems: string[]): Promise<{ ecosystem: string; count: number; list: { id: string; sev: string; summary: string; fixed: string[] }[] }[]> {
+    const out: { ecosystem: string; count: number; list: { id: string; sev: string; summary: string; fixed: string[] }[] }[] = [];
+    await Promise.all(ecosystems.map(async (eco) => {
+      const nm = eco === "npm" || eco === "PyPI" || eco === "crates.io" ? name.toLowerCase() : name;
+      const vulns: OsvVuln[] = [];
+      let token: string | undefined;
+      try {
+        for (let page = 0; page < 4; page++) {
+          const res = await post("https://api.osv.dev/v1/query", { package: { name: nm, ecosystem: eco }, ...(token ? { page_token: token } : {}) });
+          vulns.push(...((res?.vulns ?? []) as OsvVuln[]));
+          token = res?.next_page_token;
+          if (!token) break;
+        }
+      } catch { out.push({ ecosystem: eco, count: -1, list: [] }); return; }
+      // group ids that name each other, keep the CVE/GHSA label
+      const seen = new Set<string>();
+      const list: { id: string; sev: string; summary: string; fixed: string[] }[] = [];
+      for (const v of vulns) {
+        const key = [v.id, ...(v.aliases ?? [])].sort()[0]!;
+        if (seen.has(key) || [v.id, ...(v.aliases ?? [])].some((x) => seen.has(x))) continue;
+        [v.id, ...(v.aliases ?? [])].forEach((x) => seen.add(x));
+        const fixed = new Set<string>();
+        for (const a of (v as any).affected ?? []) if (String(a.package?.name ?? "").toLowerCase() === nm.toLowerCase()) for (const r of a.ranges ?? []) for (const e of r.events ?? []) if (e.fixed && /^\d/.test(e.fixed)) fixed.add(e.fixed);
+        const sev = String(v.database_specific?.severity ?? "").toUpperCase() || "UNRATED";
+        list.push({ id: (v.aliases ?? []).find((a) => a.startsWith("CVE-")) ?? v.id, sev, summary: (v.summary ?? "").slice(0, 110), fixed: [...fixed].sort(cmpVer) });
+      }
+      list.sort((a, b) => (SEV_RANK[b.sev] ?? 0) - (SEV_RANK[a.sev] ?? 0));
+      out.push({ ecosystem: eco, count: list.length, list });
+    }));
+    return out;
+  }
 
+  const api = async function review(raw: string, prose: ProseFinding[] = [], bareHints: string[] = []): Promise<Record<string, unknown>> {
+    const target = raw.replace(/^\uFEFF/, "");
     const deps = parseDeps(target);
     const looksManifest = deps.length > 0 && target.split(/\r?\n/).filter((l) => l.trim()).length <= deps.length * 3 + 20;
     const code = scanCode(target);
     const codeFindings = code.findings;
     if (deps.length > 50) throw new HttpError(400, "too_many_dependencies", { max: 50 });
-    if (deps.length === 0 && target.split(/\r?\n/).every((l) => !l.trim() || /^[\w@./:=<>~^*-]+(?:\s+[\w@./:=<>~^*-]+)?$/.test(l.trim())) && codeFindings.length === 0)
-      throw new HttpError(400, "version_required", { hint: "dependencies need an exact version, e.g. lodash@4.17.15 or django==2.2; without one nothing can be checked, so no verdict is given" });
-
     const unchecked = uncheckedDeps(target, deps);
-    if (deps.length === 0 && unchecked.length && codeFindings.length === 0)
-      throw new HttpError(400, "version_required", { not_checked: unchecked.slice(0, 10).map(redactSecrets), hint: "write each dependency with its exact version, e.g. lodash@4.17.15 for npm or django==2.2 for Python; nothing was checked, so no verdict is given" });
 
     let vulnCount = 0;
     const issues: { id: string; sev: number; label: string }[] = [];
@@ -239,22 +275,60 @@ export function createSecurityReview(ctx: Ctx, fetchFn = ctx.fetch) {
       }
       vulnCount += groups.size;
     }
-    for (const f of codeFindings) issues.push({ id: f.cwe, sev: SEV_RANK[f.severity]!, label: f.cwe });
-    vulnCount += codeFindings.length;
+    const depVulns = vulnCount;
 
-    const crit = codeFindings.filter((f) => f.severity === "CRITICAL").length;
-    const high = codeFindings.filter((f) => f.severity === "HIGH").length + issues.filter((x) => x.label.match(/^(CVE|GHSA|PYSEC|GO|RUSTSEC|MAL)/) && x.sev >= 3).length;
-    const verdict = crit > 0 || high > 0 ? "Insecure" : vulnCount > 0 ? "Needs changes" : unchecked.length ? "Needs changes" : "Secure";
+    // packages named without a version: every advisory on record, and the versions that fix them
+    const bare = [...new Set([...bareHints, ...unchecked])].slice(0, 6);
+    const bareReports: string[] = [];
+    let bareCount = 0, bareHigh = 0;
+    let bareFix = "";
+    const bareFailed: string[] = [];
+    for (const nm of bare) {
+      const eco = ECO[(target.match(/\b(npm|node|pypi|pip|python|golang|maven|cargo|crates|gem|rubygems|nuget|composer|packagist)\b/i)?.[1] ?? "").toLowerCase()];
+      const ecos = eco ? [eco] : nm.includes("/") && !nm.startsWith("@") ? ["Go", "npm"] : nm.includes(":") ? ["Maven"] : ["npm", "PyPI", "RubyGems", "crates.io", "Packagist", "NuGet"];
+      const res = await advisories(nm.replace(/^@?([^/]+)$/, "$&"), ecos);
+      const failed = res.filter((r) => r.count < 0).map((r) => r.ecosystem);
+      if (failed.length === res.length) { bareFailed.push(nm); continue; }
+      const hit = res.filter((r) => r.count > 0);
+      if (!hit.length) { bareReports.push(`${redactSecrets(nm)}: no advisories in OSV.dev under ${res.filter((r) => r.count === 0).map((r) => r.ecosystem).join(", ")}${failed.length ? ` (${failed.join(", ")} could not be checked)` : ""}; without a version nothing more can be said about it`); continue; }
+      for (const r of hit) {
+        bareCount += r.count;
+        bareHigh += r.list.filter((x) => (SEV_RANK[x.sev] ?? 0) >= 3).length;
+        const fixes = r.list.flatMap((x) => x.fixed).filter((v) => !/-?(?:alpha|beta|rc|dev|pre|a\d|b\d)/i.test(v));
+        const maxFix = fixes.sort(cmpVer).pop();
+        const top = r.list.slice(0, 5).map((x) => `${x.id} (${x.sev.toLowerCase()}${x.fixed.length ? `, fixed in ${x.fixed.join(" / ")}` : ", no fixed version listed"}): ${x.summary}`).join("; ");
+        bareReports.push(`${redactSecrets(nm)} (${r.ecosystem}): ${r.count} known advisories, ${r.list.filter((x) => (SEV_RANK[x.sev] ?? 0) >= 3).length} rated high or critical. Examples: ${top}.${maxFix ? ` The newest fix listed is ${maxFix}, so any version at or above it (or the latest release) avoids all of them` : ""}`);
+        if (maxFix) bareFix = bareFix || `upgrade ${nm} to ${maxFix} or later`;
+      }
+    }
+    vulnCount += bareCount;
+
+    const all: { sev: Sev; cwe: string; name: string; line: number; why: string; fix: string; shown: string }[] = [
+      ...codeFindings.map((f) => ({ sev: f.severity, cwe: f.cwe, name: f.name ?? f.what, line: f.line, why: f.why ?? "", fix: f.fix ?? "", shown: f.shown })),
+      ...prose.map((f) => ({ sev: f.severity, cwe: f.cwe, name: f.name, line: 0, why: f.why, fix: f.fix, shown: f.evidence })),
+    ].sort((a, b) => SEV_RANK[b.sev]! - SEV_RANK[a.sev]! || (a.line || 1e9) - (b.line || 1e9));
+    for (const f of all) issues.push({ id: f.cwe, sev: SEV_RANK[f.sev]!, label: f.cwe });
+    vulnCount += all.length;
+
+    const crit = all.filter((f) => f.sev === "CRITICAL").length;
+    const high = all.filter((f) => f.sev === "HIGH").length + issues.filter((x) => x.label.match(/^(CVE|GHSA|PYSEC|GO|RUSTSEC|MAL)/) && x.sev >= 3).length;
+    const verdict = crit > 0 || high > 0 ? "Insecure" : vulnCount > 0 ? "Needs changes" : unchecked.length || bareFailed.length ? "Needs changes" : "Secure";
     issues.sort((a, b) => b.sev - a.sev);
-    const lineList = codeFindings.sort((a, b) => SEV_RANK[b.severity]! - SEV_RANK[a.severity]! || a.line - b.line);
+    const one = (f: (typeof all)[number]) => `${f.name} (${f.cwe}, ${f.sev.toLowerCase()} severity${f.line ? `, line ${f.line}` : ""})`;
+    const top = all[0];
     return {
-      verdict, vulnerability_count: vulnCount, dependency_vulnerabilities: vulnCount - codeFindings.length, code_findings: codeFindings.length,
+      verdict, vulnerability_count: vulnCount, dependency_vulnerabilities: depVulns, advisories_without_version: bareCount, code_findings: all.length,
       critical_or_high: crit + high, issues: [...new Set(issues.map((i) => i.label))].slice(0, 15).join(", ") || "none",
-      findings: lineList.slice(0, 25).map((f) => `line ${f.line} ${f.severity} ${f.cwe} ${f.what}: ${f.shown}`).join(" | ") || "none",
-      dependencies_checked: deps.length, dependencies_not_checked: unchecked.slice(0, 15).map(redactSecrets).join(", ") || "none", dependency_summary: depLines.slice(0, 15).join("; ") || "none", is_manifest: looksManifest, code_lines_scanned: code.lines,
-      detail_lookups_missing: gaps, sources_checked: [deps.length ? "OSV.dev" : "", `built-in rule set (${RULES.length} rules)`].filter(Boolean).join(", "),
-      scope: "Automated first pass: known-vulnerable dependency versions from OSV.dev and pattern rules for code. It is not a penetration test and finds no logic flaws.",
+      findings: all.slice(0, 25).map((f) => `${f.line ? `line ${f.line} ` : ""}${f.sev} ${f.cwe} ${f.name}${f.shown && f.line ? `: ${f.shown}` : ""}${f.why ? ` | why: ${f.why}` : ""}${f.fix ? ` | fix: ${f.fix}` : ""}`).join(" || ") || "none",
+      most_serious: top ? `${one(top)}${top.shown && top.line ? `: ${top.shown}` : ""}` : "none", why_exploitable: top?.why || "none", fix: top?.fix || bareFix || "none",
+      other_findings: all.slice(1, 8).map(one).join("; ") || "none",
+      dependencies_checked: deps.length, dependencies_not_checked: unchecked.slice(0, 15).map(redactSecrets).join(", ") || "none", dependency_summary: depLines.slice(0, 15).join("; ") || "none",
+      package_advisories: bareReports.join(" | ") || "none", package_lookup_failed: bareFailed.join(", ") || "none",
+      is_manifest: looksManifest, code_lines_scanned: code.lines,
+      detail_lookups_missing: gaps, sources_checked: [deps.length || bare.length ? "OSV.dev" : "", `built-in rule set (${RULES.length + 28} code rules, ${prose.length ? "plain-words rules" : "no plain-words rules triggered"})`].filter(Boolean).join(", "),
+      scope: "Automated first pass: known-vulnerable dependency versions from OSV.dev and pattern rules for code and for descriptions. It is not a penetration test and finds no logic flaws.",
       checked_at: iso(ctx.now()),
     };
   };
+  return Object.assign(api, { advisories });
 }

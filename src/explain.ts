@@ -143,14 +143,11 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
         : `The ${what} ${b.masked} is NOT structurally valid: ${b.checksum_ok === false ? "the checksum fails" : ""}${b.checksum_ok === false && b.length_ok === false ? " and " : ""}${b.length_ok === false ? `the length (${b.length}) is wrong${b.expected_length ? ` (expected ${b.expected_length})` : ""}` : ""}.`;
       return { answer: `${chk} This is a structural check only; it does not show that an account or card exists, is active or has funds.`, confidence: b.method === "bin" ? 0.75 : 0.95, reason: `Checked by the standard ${b.method === "iban" ? "ISO 7064 mod-97 and the country's IBAN length" : b.method === "aba_routing" ? "ABA 3-7-1 weighted checksum" : b.method === "card_number" ? "Luhn checksum and the network's length rules" : "card-network prefix tables"}. ${b.issuer_lookup ? `Issuer data: ${b.issuer_lookup}. ` : ""}Nothing was stored or logged.` };
     }
-    case "/security-review":
-      return {
-        answer: (b.verdict === "Needs changes" && b.vulnerability_count === 0 ? "Needs changes: some packages could not be checked because no exact version was given, so the review is incomplete. " : "") + (b.vulnerability_count === 0
-          ? `No known problem found: ${b.dependencies_checked ? `${b.dependencies_checked} dependencies have no OSV.dev advisories at the given versions` : ""}${b.dependencies_checked && b.code_lines_scanned ? " and " : ""}${b.code_lines_scanned ? `${b.code_lines_scanned} lines matched none of the built-in rules` : ""}. This is a first pass, not a clean bill of health.`
-          : `${b.verdict}: ${b.vulnerability_count} issue(s), ${b.dependency_vulnerabilities} in dependencies and ${b.code_findings} in code. ${b.dependency_vulnerabilities ? `Dependencies: ${b.dependency_summary}. Advisories include ${String(b.issues).split(", ").filter((x) => !x.startsWith("CWE-")).slice(0, 5).join(", ")}. ` : ""}${b.code_findings ? `Code: ${String(b.findings).split(" | ").slice(0, 6).join("; ")}.` : ""}`) + (b.dependencies_not_checked && b.dependencies_not_checked !== "none" ? ` Not checked (no exact version given): ${b.dependencies_not_checked}.` : ""),
-        confidence: b.verdict === "Needs changes" && b.vulnerability_count === 0 ? 0.4 : b.detail_lookups_missing ? 0.7 : b.verdict === "Secure" ? 0.7 : 0.88,
-        reason: `Sources: ${b.sources_checked}. ${b.scope}`,
-      };
+    case "/security-review": {
+      const n = Number(b.vulnerability_count);
+      const conf = b.verdict === null ? 0.3 : b.input_kind === "description" ? (n ? 0.6 : 0.4) : b.input_kind === "package" ? 0.5 : b.verdict === "Needs changes" && n === 0 ? 0.4 : b.detail_lookups_missing ? 0.7 : n === 0 ? 0.55 : 0.85;
+      return { answer: String(b.headline), confidence: conf, reason: `Reviewed: ${b.reviewed}. Not reviewed: ${b.not_reviewed}. Sources: ${b.sources_checked ?? "built-in checks"}. ${b.scope}` };
+    }
     case "/contract-audit":
       return {
         answer: b.total_findings === 0
