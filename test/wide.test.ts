@@ -452,3 +452,44 @@ test("grades: every route returns only the values the intent definitions allow",
     if (r.status === 200) assert.ok(URLV.has((r.body as any).verdict), `${u} -> ${(r.body as any).verdict}`);
   }
 });
+
+// ---------- negation reaching across "history of", and calm-only descriptions
+
+const REACH: [string, "LOW" | "not-low", string[], string[]][] = [
+  ["no history whatsoever of chargebacks $40 domestic purchase", "LOW", [], ["chargeback-history"]],
+  ["no history of chargebacks $40", "LOW", [], ["chargeback-history"]],
+  ["no record of any chargebacks usual device $25", "LOW", [], ["chargeback-history"]],
+  ["no sign of chargebacks at all $60 usual device", "LOW", [], ["chargeback-history"]],
+  ["no evidence of prior disputes same device $15", "LOW", [], ["chargeback-history"]],
+  ["no reports of chargebacks whatsoever customer for 3 years", "LOW", [], ["chargeback-history"]],
+  ["no history at all of disputes usual device", "LOW", [], ["chargeback-history"]],
+  ["without any history of chargebacks $22 usual device", "LOW", [], ["chargeback-history"]],
+  ["no history of disputes 3 chargebacks", "not-low", ["chargeback-history"], []],
+  ["no history of chargebacks 2 chargebacks $40", "not-low", ["chargeback-history"], []],
+  ["no sign of a VPN 4 chargebacks", "not-low", ["chargeback-history"], ["anonymised-connection"]],
+  ["no record of chargebacks but a VPN and disposable email", "not-low", ["anonymised-connection", "disposable-email"], ["chargeback-history"]],
+  ["trusted customer 5 years no disputes same device", "LOW", [], ["chargeback-history"]],
+  ["trusted customer 5 years no disputes same device $30", "LOW", [], ["chargeback-history"]],
+  ["returning customer no chargebacks usual device", "LOW", [], ["chargeback-history"]],
+  ["long-standing customer 8 years same device no disputes", "LOW", [], ["chargeback-history"]],
+  ["trusted customer 5 years 2 disputes same device", "not-low", ["chargeback-history"], []],
+];
+test("negation reaches across 'history of' to its object but not past a number or another subject", async () => {
+  const app = mk([]);
+  for (const path of ["/fraud-risk", "/tx-risk"]) {
+    const key = path === "/fraud-risk" ? "subject" : "transaction";
+    for (const [text, lvl, has, not] of REACH) {
+      const r = await get(app, path, `${key}=` + encodeURIComponent(text));
+      assert.equal(r.status, 200, `${path} ${text}`);
+      const b = r.body as any;
+      if (lvl === "LOW") assert.equal(b.risk_level, "LOW", `${path} "${text}" -> ${b.risk_level} ${b.signals}`);
+      else assert.notEqual(b.risk_level, "LOW", `${path} "${text}"`);
+      for (const h of has) assert.match(b.signals, new RegExp(h), `${path} "${text}" fire ${h}`);
+      for (const n of not) assert.ok(!new RegExp(n).test(b.signals), `${path} "${text}" not ${n}: ${b.signals}`);
+    }
+  }
+  const r = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("trusted customer 5 years no disputes same device"))).body as any;
+  assert.match(r.answer, /Facts that point to low risk: /);
+  for (const f of ["trusted or returning customer", "no chargebacks", "usual device"]) assert.ok(r.answer.includes(f), f);
+  assert.match(r.answer, /not proof/);
+});

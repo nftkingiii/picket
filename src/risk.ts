@@ -11,7 +11,7 @@ const NUM = (s: string) => Number(s.replace(/,/g, ""));
 const WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20 };
 const NEG = /\b(?:no|not|without|never|none|zero|isn'?t|wasn'?t|aren'?t|hasn'?t|haven'?t|didn'?t|doesn'?t|free of|absence of|nothing)\b/;
 /** Words that are themselves a subject: a negation never reaches past one ("no VPN card not present" negates VPN only). */
-const STOP = new Set(["vpn", "proxy", "tor", "chargeback", "chargebacks", "cardnotpresent", "device", "browser", "payee", "beneficiary", "recipient", "email", "attempts", "cvv", "avs", "order", "orders", "payment", "payments", "transfer", "transfers", "wire", "login", "logins"]);
+const STOP = new Set(["dispute", "disputes", "vpn", "proxy", "tor", "chargeback", "chargebacks", "cardnotpresent", "device", "browser", "payee", "beneficiary", "recipient", "email", "attempts", "cvv", "avs", "order", "orders", "payment", "payments", "transfer", "transfers", "wire", "login", "logins"]);
 /** True when a negation word sits directly before position `idx`: at most two plain words in between, none of them a number. "card not present 2 chargebacks" is not negated; "no prior chargebacks" is. */
 function negatedAt(clause: string, idx: number): boolean {
   const before = clause.slice(Math.max(0, idx - 40), idx);
@@ -20,9 +20,12 @@ function negatedAt(clause: string, idx: number): boolean {
   const last = all[all.length - 1];
   if (!last) return false;
   const between = before.slice(last.index! + last[0].length).split(/\s+/).filter(Boolean);
-  if (between.length > 2) return false;
-  return !between.some((w) => /^\d/.test(w) || w in WORDS || STOP.has(w.toLowerCase()) || NEG_WORD.test(w));
+  // "no history whatsoever of X": words that only say how much evidence there is do not use up the reach
+  const rest = between.filter((w) => !BRIDGE.has(w.toLowerCase()));
+  if (between.length > 7 || rest.length > 2) return false;
+  return !rest.some((w) => /^\d/.test(w) || w in WORDS || STOP.has(w.toLowerCase()) || NEG_WORD.test(w));
 }
+const BRIDGE = new Set(["history", "record", "records", "recorded", "sign", "signs", "evidence", "report", "reports", "reported", "any", "prior", "previous", "whatsoever", "at", "all", "of", "for", "a", "the", "known", "past"]);
 const NEG_WORD = /^(?:no|not|without|never|none|zero)$/i;
 
 const COUNTRIES: [string, string][] = [
@@ -81,7 +84,7 @@ const RULES: { id: string; w: number; re: RegExp; detail: string; calm: string }
   { id: "address-mismatch", w: 0.2, re: /\b(?:billing|shipping|delivery)\b[^.;,]{0,40}\b(?:mismatch\w*|differ\w*|different|does not match|doesn'?t match|not match(?:ing)?)|\b(?:mismatch\w*|different)\b[^.;,]{0,20}\b(?:billing|shipping)\b/, detail: "billing and shipping addresses differ", calm: "no address mismatch" },
   { id: "cvv-fail", w: 0.3, re: /\bcvv\b[^.;,]{0,15}\b(?:fail\w*|mismatch\w*|wrong|incorrect|declined)|\b(?:fail\w*|wrong|incorrect)\b[^.;,]{0,10}\bcvv\b/, detail: "CVV check failed", calm: "no CVV failure" },
   { id: "avs-fail", w: 0.25, re: /\bavs\b[^.;,]{0,15}\b(?:fail\w*|mismatch\w*|no match|declined)/, detail: "AVS check failed", calm: "no AVS failure" },
-  { id: "chargeback-history", w: 0.25, re: /\bcharge-?backs?\b/, detail: "chargebacks mentioned", calm: "no chargebacks" },
+  { id: "chargeback-history", w: 0.25, re: /\bcharge-?backs?\b|\bdisputes?\b/, detail: "chargebacks or disputes mentioned", calm: "no chargebacks" },
   { id: "prior-flag", w: 0.4, re: /\b(?:previously (?:flagged|reported)|known fraud(?:ster)?|blacklisted|watch ?list|fraud (?:flags?|reports?))\b/, detail: "prior fraud flag mentioned", calm: "no prior fraud flag" },
   { id: "remote-access", w: 0.3, re: /\b(?:remote access|anydesk|teamviewer|screen shar)/, detail: "remote-access tool mentioned", calm: "no remote-access tool" },
   { id: "scam-pattern", w: 0.3, re: /\b(?:guaranteed (?:returns?|profit)|double your|risk[- ]free|lottery|inheritance|romance|dating|advance fee|release fee|tax to claim|prize)\b/, detail: "wording typical of investment, advance-fee or romance scams", calm: "no scam wording" },
@@ -89,7 +92,8 @@ const RULES: { id: string; w: number; re: RegExp; detail: string; calm: string }
   { id: "pressure", w: 0.15, re: /\b(?:urgent(?:ly)?|immediately|right now|within the hour|act now|don't tell|do not tell|keep (?:this )?secret)\b/, detail: "urgency or secrecy wording", calm: "no pressure wording" },
 ];
 const PROTECT: [RegExp, (m: RegExpMatchArray) => string][] = [
-  [/\b(?:customer|member|client|account(?: holder)?)\s+(?:for|since)\s+(?:over |more than |about )?(\d+)\s*(year|month)s?|\b(\d+)[- ](year|month)s?[- ](?:old )?(?:customer|member|client|account|history|relationship)/, (m) => `long-standing customer (${m[1] ?? m[3]} ${m[2] ?? m[4]}s)`],
+  [/\b(?:trusted|loyal|long-?standing|returning|established)\s+(?:customer|member|client|account)\b/, () => "trusted or returning customer"],
+  [/\b(?:customer|member|client|account(?: holder)?)\s+(?:(?:for|since)\s+)?(?:over |more than |about )?(\d+)\s*(year|month)s?|\b(\d+)[- ](year|month)s?[- ](?:old )?(?:customer|member|client|account|history|relationship)/, (m) => `long-standing customer (${m[1] ?? m[3]} ${m[2] ?? m[4]}s)`],
   [/\b(?:usual|familiar|same|known|trusted|recogni[sz]ed|regular|registered)\s+(?:device|browser|phone|handset)\b/, () => "usual device"],
   [/\b(?:home|usual|saved|verified|registered)\s+address\b|\b(?:billing|shipping|delivery)(?: and (?:billing|shipping|delivery))? address(?:es)? (?:match|matches|is the same|are the same)\b|\bships? to (?:the )?(?:billing|home) address\b/, () => "usual or matching address"],
   [/\b(?:existing|known|saved|regular|usual|trusted)\s+(?:payee|beneficiary|recipient)\b/, () => "known payee"],
