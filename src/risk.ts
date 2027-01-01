@@ -93,6 +93,10 @@ const RULES: { id: string; w: number; re: RegExp; detail: string; calm: string }
   { id: "pressure", w: 0.15, re: /\b(?:urgent(?:ly)?|immediately|right now|within the hour|act now|don't tell|do not tell|keep (?:this )?secret)\b/, detail: "urgency or secrecy wording", calm: "no pressure wording" },
 ];
 const PROTECT: [RegExp, (m: RegExpMatchArray) => string][] = [
+  [/\b(?:regular|repeat|frequent|longtime|long-time)\s+(?:customer|client|buyer|shopper|member)\b/, () => "regular customer"],
+  [/\b(?:usual|familiar|saved|same|regular|known|on-file|on file)\s+(?:card|payment method|bank account)\b/, () => "usual payment method"],
+  [/\bsame\s+(?:billing |shipping |home |delivery )?address\b/, () => "same address as before"],
+  [/\b(?:clean|spotless|good|perfect)\s+(?:history|record|track record|payment history)\b|\bno\s+(?:prior |previous )?(?:issues|problems|incidents)\b/, () => "clean history"],
   [/\bmy (?:friend|brother|sister|mother|father|mum|mom|dad|son|daughter|wife|husband|partner|colleague|landlord|cousin|uncle|aunt)\b/, () => "payee described as a friend or relative"],
   [/\b(?:trusted|loyal|long-?standing|returning|established)\s+(?:customer|member|client|account)\b/, () => "trusted or returning customer"],
   [/\b(?:customer|member|client|account(?: holder)?)\s+(?:(?:for|since)\s+)?(?:over |more than |about )?(\d+)\s*(year|month)s?|\b(\d+)[- ](year|month)s?[- ](?:old )?(?:customer|member|client|account|history|relationship)/, (m) => `long-standing customer (${m[1] ?? m[3]} ${m[2] ?? m[4]}s)`],
@@ -233,7 +237,7 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
       if (r.missing.length) unscored.push(`feeds not loaded for ${ip}: ${r.missing.join(", ")}`);
     }
     extra.ips_checked = ips.length;
-    if (hits.length === 0 && seen.length + protective.length < 2) return nullReply(subject, "Too few concrete facts to assess: no level is given, and this is not a LOW result. Add facts such as the amount, whether the payee is new or known, the billing and card countries, the device, the account age, recent failed attempts, chargebacks or how it was paid, and a rule-based score can be given.", { facts_read: seen.join("; ") || "none", low_risk_facts: protective.join("; ") || "none" });
+    if (hits.length === 0 && protective.length === 0 && seen.length < 2) return nullReply(subject, "Too few concrete facts to assess: no level is given, and this is not a LOW result. Add facts such as the amount, whether the payee is new or known, the billing and card countries, the device, the account age, recent failed attempts, chargebacks or how it was paid, and a rule-based score can be given.", { facts_read: seen.join("; ") || "none", low_risk_facts: protective.join("; ") || "none" });
     return reply(subject, hits, seen, unscored, extra, protective);
   }
 
@@ -318,7 +322,7 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
     }
 
     // ---- plain facts
-    if (facts.hits.length === 0 && facts.seen.length + facts.protective.length < 2)
+    if (facts.hits.length === 0 && facts.protective.length === 0 && facts.seen.length < 2)
       return nullReply(t, "This does not contain a transaction hash, a wallet address or enough facts to assess, so no risk level or score is given. Send a transaction hash (Ethereum-style 0x…, Bitcoin or Solana), the wallet address to screen against the US sanctions list, or facts such as the amount, payee, countries, device and any history.", { assessment: "insufficient_input" });
     return reply(t, facts.hits, facts.seen, facts.unscored, {}, facts.protective);
   }

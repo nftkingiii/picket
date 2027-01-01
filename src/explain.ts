@@ -161,6 +161,16 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
     case "/tx-risk":
       if (b.risk_level === null) return { answer: String(b.message), confidence: 0.5, reason: `${b.method} ${b.scope}${b.screening ? ` Screening source: ${b.screening}.` : ""}` };
       if (b.assessment === "prohibited") return { answer: `Prohibited (${b.risk_level}, score ${b.risk_score}): ${String(b.signals).split(" | ").filter((x) => x.startsWith("ofac")).map((x) => x.replace(/^ofac-sanctioned-address \(\+[\d.]+\): /, "")).join("; ")}. Do not transact; block and escalate to compliance.${b.not_listed_addresses !== "none" ? ` Not listed: ${b.not_listed_addresses} (absence from the list is not proof of safety).` : ""}`, confidence: 0.95, reason: `Screened against ${b.screening}. ${b.method}` };
+      const calmOnly = !b.chain && !b.rules_triggered && b.low_risk_facts !== "none";
+      if (calmOnly) {
+        const have = `${b.facts_read} ${b.low_risk_facts}`.toLowerCase();
+        const missing = ([["amount", /amount/], ["payee", /payee/], ["device", /device/], ["account age", /account|customer \(/], ["countries", /countr/], ["failed attempts", /failed/], ["chargebacks", /chargeback/]] as [string, RegExp][]).filter(([, re]) => !re.test(have)).map(([n]) => n);
+        return {
+          answer: `LOW risk (score ${b.risk_score}, low confidence): no risk fact was stated, and the text gives calm facts: ${b.low_risk_facts}. Not stated, so not assumed fine: ${missing.join(", ") || "nothing else"}. This is not proof the activity is safe.`,
+          confidence: 0.35,
+          reason: `${b.method} Facts read: ${b.facts_read}. Only calm facts were supplied, so the level is LOW with low confidence; any stated risk fact would decide the level instead.`,
+        };
+      }
       return {
         answer: `${b.chain ? `${b.chain} transaction found (${b.facts_read}). ` : ""}${b.risk_level} risk (score ${b.risk_score}): ${b.rules_triggered ? `${b.rules_triggered} rule(s) fired. ${String(b.signals).split(" | ").slice(0, 5).join("; ")}.` : `no rule fired on the facts supplied.${b.low_risk_facts !== "none" ? ` Facts that point to low risk: ${b.low_risk_facts}.` : ""} This is not proof the activity is safe.`}`,
         confidence: b.chain ? 0.85 : 0.6,

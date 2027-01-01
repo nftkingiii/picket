@@ -368,7 +368,7 @@ test("fraud: 24 descriptions give the right level, the right rules, and calm fac
     for (const c of e.calm ?? []) assert.match(b.low_risk_facts, new RegExp(c, "i"), `${text}: calm ${c}`);
   }
   const low = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("Customer for 6 years, usual device, home address, $20 order"))).body as any;
-  assert.match(low.answer, /Facts that point to low risk: .*usual device/);
+  assert.match(low.answer, /calm facts: .*usual device/);
   assert.match(low.answer, /not proof/);
   assert.equal(((await get(app, "/fraud-risk", "subject=hello%20there")).body as any).risk_level, null);
 });
@@ -516,7 +516,7 @@ test("negation reaches across 'history of' to its object but not past a number o
     }
   }
   const r = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("trusted customer 5 years no disputes same device"))).body as any;
-  assert.match(r.answer, /Facts that point to low risk: /);
+  assert.match(r.answer, /calm facts: /);
   for (const f of ["trusted or returning customer", "no chargebacks", "usual device"]) assert.ok(r.answer.includes(f), f);
   assert.match(r.answer, /not proof/);
 });
@@ -614,4 +614,26 @@ test("the other routes answer a short or missing-target question with 200 and no
   }
   assert.equal((await get(app, "/api-health", "url=http://127.0.0.1/")).status, 400);
   assert.equal((await get(app, "/security-review", "target=http://localhost/")).status, 400);
+});
+
+test("calm facts alone are LOW with low confidence and name what was not stated; a risk fact decides; nothing stated stays null", async () => {
+  const app = mk([ofacList]);
+  const calm = ["Customer has no history whatsoever of chargebacks", "Trusted customer, five years, same address", "$12 coffee purchase by a regular customer with the usual card", "Returning customer, usual device, no failed attempts", "Long-standing client of 3 years, known payee, 2FA passed", "No VPN, no chargebacks, billing and shipping address match", "Regular customer buys the same item monthly; no disputes ever", "Card present, AVS matched, existing customer since 2019"];
+  for (const path of [["/fraud-risk", "subject"], ["/tx-risk", "transaction"]] as const) {
+    for (const t of calm) {
+      const b = (await get(app, path[0], `${path[1]}=${encodeURIComponent(t)}`)).body as any;
+      assert.equal(b.risk_level, "LOW", `${path[0]} ${t}`);
+      assert.match(b.answer, /low confidence/, t);
+      assert.match(b.answer, /Not stated/, t);
+      assert.ok(b.confidence < 0.5, t);
+    }
+  }
+  const mixed: [string, string][] = [["Trusted customer of five years but paying $15,000 to a new payee", "MEDIUM"], ["Regular customer, usual device, 6 failed logins in 5 minutes", "MEDIUM"], ["Long-standing customer, no chargebacks, but uses a VPN and the CVV failed", "MEDIUM"], ["Returning customer with a chargeback last month", "MEDIUM"], ["Regular customer, gift card payment, urgent, keep this secret", "MEDIUM"]];
+  for (const [t, lv] of mixed) assert.equal(((await get(app, "/fraud-risk", "subject=" + encodeURIComponent(t))).body as any).risk_level, lv, t);
+  for (const t of ["Old customer, though the account was created 2 days ago", "Usual card, no disputes, disposable email address"]) assert.ok(((await get(app, "/fraud-risk", "subject=" + encodeURIComponent(t))).body as any).rules_triggered >= 1, t);
+  for (const t of ["check this transaction", "is it risky?", "", "hello"]) for (const [p, k] of [["/fraud-risk", "subject"], ["/tx-risk", "transaction"]] as const) {
+    const b = (await get(app, p, `${k}=${encodeURIComponent(t)}`)).body as any;
+    assert.equal(b.risk_level, null, `${p} ${t}`);
+    assert.equal(b.risk_score, null, `${p} ${t}`);
+  }
 });
