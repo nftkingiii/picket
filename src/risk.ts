@@ -88,11 +88,12 @@ const RULES: { id: string; w: number; re: RegExp; detail: string; calm: string }
   { id: "chargeback-history", w: 0.25, re: /\bcharge-?backs?\b|\bdisputes?\b/, detail: "chargebacks or disputes mentioned", calm: "no chargebacks" },
   { id: "prior-flag", w: 0.4, re: /\b(?:previously (?:flagged|reported)|known fraud(?:ster)?|blacklisted|watch ?list|fraud (?:flags?|reports?))\b/, detail: "prior fraud flag mentioned", calm: "no prior fraud flag" },
   { id: "remote-access", w: 0.3, re: /\b(?:remote access|anydesk|teamviewer|screen shar)/, detail: "remote-access tool mentioned", calm: "no remote-access tool" },
-  { id: "scam-pattern", w: 0.3, re: /\b(?:guaranteed (?:returns?|profit)|double your|risk[- ]free|lottery|inheritance|romance|dating|advance fee|release fee|tax to claim|prize)\b/, detail: "wording typical of investment, advance-fee or romance scams", calm: "no scam wording" },
+  { id: "scam-pattern", w: 0.3, re: /\b(?:guaranteed (?:returns?|profit)|double your|risk[- ]free|lottery|inheritance|romance|dating|advance fee|release fee|tax to claim|prize|airdrop|giveaway|investment opportunity|recovery (?:service|agent|expert)|(?:found|got|saw|received|met)\b[^.;,]{0,40}\b(?:on|via|through|from)\s+(?:telegram|discord|whatsapp|twitter|instagram|facebook|tiktok|reddit|social media|a dm|dm|an? (?:ad|advert|website|stranger))|\bstranger\b|\bmet (?:\w+ ){0,2}online)\b/, detail: "wording typical of investment, advance-fee or romance scams", calm: "no scam wording" },
   { id: "hard-to-reverse-channel", w: 0.15, re: /\b(?:gift ?cards?|prepaid cards?|crypto(?:currency)?|bitcoin|usdt|western union|moneygram|wires?(?: transfer)?|money order)\b/, detail: "gift card, crypto, wire or similar hard-to-reverse channel", calm: "no hard-to-reverse payment channel" },
   { id: "pressure", w: 0.15, re: /\b(?:urgent(?:ly)?|immediately|right now|within the hour|act now|don't tell|do not tell|keep (?:this )?secret)\b/, detail: "urgency or secrecy wording", calm: "no pressure wording" },
 ];
 const PROTECT: [RegExp, (m: RegExpMatchArray) => string][] = [
+  [/\bmy (?:friend|brother|sister|mother|father|mum|mom|dad|son|daughter|wife|husband|partner|colleague|landlord|cousin|uncle|aunt)\b/, () => "payee described as a friend or relative"],
   [/\b(?:trusted|loyal|long-?standing|returning|established)\s+(?:customer|member|client|account)\b/, () => "trusted or returning customer"],
   [/\b(?:customer|member|client|account(?: holder)?)\s+(?:(?:for|since)\s+)?(?:over |more than |about )?(\d+)\s*(year|month)s?|\b(\d+)[- ](year|month)s?[- ](?:old )?(?:customer|member|client|account|history|relationship)/, (m) => `long-standing customer (${m[1] ?? m[3]} ${m[2] ?? m[4]}s)`],
   [/\b(?:usual|familiar|same|known|trusted|recogni[sz]ed|regular|registered)\s+(?:device|browser|phone|handset)\b/, () => "usual device"],
@@ -115,7 +116,8 @@ export function extractFacts(text: string): Facts {
   // amount
   const am = t.match(/(?:(usd|eur|gbp|ngn|inr|jpy|cad|aud|zar|kes|ghs|cny|brl|mxn|[$€£₦¥₹])\s?([\d][\d,]*(?:\.\d+)?)\s?(k|m)?)|(?:([\d][\d,]*(?:\.\d+)?)\s?(k|m)?\s?(usd|eur|gbp|ngn|inr|jpy|cad|aud|zar|kes|ghs|cny|brl|mxn|dollars|euros|pounds))/i);
   if (am) {
-    const cur = (am[1] ?? am[6] ?? "").toLowerCase();
+    const cur0 = (am[1] ?? am[6] ?? "").toLowerCase();
+    const cur = ({ dollars: "usd", euros: "eur", pounds: "gbp" } as Record<string, string>)[cur0] ?? cur0;
     let v = NUM(am[2] ?? am[4]!);
     const mult = (am[3] ?? am[5] ?? "").toLowerCase();
     if (mult === "k") v *= 1e3; if (mult === "m") v *= 1e6;
@@ -321,5 +323,5 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
     return reply(t, facts.hits, facts.seen, facts.unscored, {}, facts.protective);
   }
 
-  return { fraud, tx };
+  return { fraud, tx, warm: sanctions.warm };
 }

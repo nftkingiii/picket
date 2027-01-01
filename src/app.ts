@@ -103,5 +103,5 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
       return { status: 502, body: { error: "upstream_failure" } };
     }
   }
-  return Object.assign(handle, { feeds, ipFeeds, kev });
+  return Object.assign(handle, { feeds, ipFeeds, kev, warm: risk.warm });
 }

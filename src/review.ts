@@ -188,7 +188,12 @@ export function createReview(ctx: Ctx) {
       if (!named) {
         const cand = bareNames(t);
         const explicit = HINT_WORD.test(t) || (cand.length === 1 && t.split(/[\s,]+/).map((w) => w.replace(/[?!.;:]+$/, "")).filter((w) => w && !STOPWORDS.has(w.toLowerCase())).length === 1);
-        if (cand.length && explicit) { bare = cand.map((n) => MAVEN[n.toLowerCase()] ?? n); named = true; }
+        if (cand.length && explicit) {
+          const names = cand.map((n) => MAVEN[n.toLowerCase()] ?? n);
+          // without a package word, a lone word counts as a package only when OSV knows advisories under that name
+          const known = HINT_WORD.test(t) || (await core.advisories(names[0]!, names[0]!.includes(":") ? ["Maven"] : ALL)).some((a) => a.count > 0);
+          if (known) { bare = names; named = true; }
+        }
       }
     }
     if (!named && (!isCode || t.split(/\r?\n/).some((l) => /^\s*(?:#|\/\/)\s*\w+(?:\s+\w+){3,}/.test(l)))) {

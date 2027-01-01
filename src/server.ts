@@ -69,7 +69,7 @@ const port = Number(process.env.PORT ?? 8080);
 process.on("uncaughtException", (e) => console.error("uncaught", String((e as Error)?.message ?? e)));
 process.on("unhandledRejection", (e) => console.error("unhandled", String((e as Error)?.message ?? e)));
 
-server.listen(port, process.env.HOST ?? "0.0.0.0", () => console.log(`picket listening on ${port}`));
+server.listen(port, process.env.HOST ?? "0.0.0.0", () => { console.log(`picket listening on ${port}`); void handle.warm(); });
 
 // load the threat feeds before the first request needs them
 void handle.ipFeeds.warm();

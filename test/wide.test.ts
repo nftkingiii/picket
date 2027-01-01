@@ -520,3 +520,98 @@ test("negation reaches across 'history of' to its object but not past a number o
   for (const f of ["trusted or returning customer", "no chargebacks", "usual device"]) assert.ok(r.answer.includes(f), f);
   assert.match(r.answer, /not proof/);
 });
+
+// ---------- a real review of code, descriptions, packages and missing targets
+
+const REVIEWS: [string, string, RegExp, "Insecure" | "Needs changes" | "Secure"][] = [
+  ["path prefix", 'import os\nBASE = "/srv/reports"\ndef read(name):\n    p = os.path.abspath(os.path.join(BASE, name))\n    if not p.startswith(BASE):\n        raise PermissionError()\n    return open(p).read()', /CWE-22/, "Insecure"],
+  ["shell true", 'import subprocess\ndef thumb(src, size):\n    cmd = f"convert uploads/{src} -resize {size}x{size} out/{src}"\n    subprocess.run(cmd, shell=True)', /CWE-78/, "Insecure"],
+  ["pickle cookie", 'import base64, pickle\ndef prefs(c):\n    return pickle.loads(base64.b64decode(c))', /CWE-502/, "Insecure"],
+  ["jwt none", 'def verify(tok):\n    head, body, sig = tok.split(".")\n    alg = json.loads(b64d(head))["alg"]\n    if alg == "none":\n        return json.loads(b64d(body))', /CWE-347/, "Insecure"],
+  ["ssrf", 'import urllib.request\ndef preview(url):\n    return urllib.request.urlopen(url, timeout=3).read(2048)', /CWE-918/, "Insecure"],
+  ["open redirect", 'def safe_next(n):\n    if n.startswith("/"):\n        return n\n    return "/home"', /CWE-601/, "Needs changes"],
+  ["order by", 'def orders(conn, status, sort):\n    sql = f"SELECT id FROM orders WHERE status = ? ORDER BY {sort}"\n    return conn.execute(sql, (status,)).fetchall()', /CWE-89/, "Insecure"],
+  ["cors", 'def cors(h):\n    return {"Access-Control-Allow-Origin": h.get("Origin"), "Access-Control-Allow-Credentials": "true"}', /CWE-942/, "Insecure"],
+  ["weak token", 'import random, string, time\ndef reset_token():\n    random.seed(int(time.time()))\n    return "".join(random.choice(string.ascii_letters) for _ in range(24))', /CWE-338/, "Insecure"],
+  ["md5 password", 'import hashlib\ndef store(pw):\n    return hashlib.md5(pw.encode()).hexdigest()', /CWE-916/, "Insecure"],
+  ["percent sql", 'def login(u, p):\n    q = "SELECT * FROM users WHERE name=\'%s\' AND pw=\'%s\'" % (u, p)\n    return db.execute(q).fetchone()', /CWE-89/, "Insecure"],
+  ["safe path", 'import os\ndef read(name):\n    base = os.path.realpath("/srv/reports")\n    p = os.path.realpath(os.path.join(base, name))\n    if os.path.commonpath([base, p]) != base:\n        raise PermissionError()\n    return open(p).read()', /no known weakness pattern/, "Secure"],
+];
+test("security review: a snippet gets the flaw named with its line, why it is exploitable, the CWE and the fix; a safe one is not condemned", async () => {
+  const app = mk([]);
+  for (const [name, code, cwe, verdict] of REVIEWS) {
+    const r = await get(app, "/security-review", "target=" + encodeURIComponent(code));
+    const b = r.body as any;
+    assert.equal(r.status, 200, name);
+    assert.equal(b.verdict, verdict, `${name}: ${b.answer}`);
+    if (verdict !== "Secure") {
+      assert.match(b.answer, cwe, name);
+      assert.match(b.answer, /line \d/, name);
+      assert.match(b.answer, /Why it is exploitable: \S/, name);
+      assert.match(b.answer, /Fix: \S/, name);
+      assert.ok(b.vulnerability_count >= 1, name);
+    } else assert.match(b.answer, cwe, name);
+    assert.ok(b.reviewed && b.not_reviewed, name);
+  }
+});
+
+test("security review: a plain-words description is reviewed as a description, and an empty question is not graded", async () => {
+  const app = mk([]);
+  const ask = async (t: string) => (await get(app, "/security-review", "target=" + encodeURIComponent(t))).body as any;
+  const bad = await ask("We store user passwords in plain text and build SQL queries by concatenating the username from the login form.");
+  assert.equal(bad.verdict, "Insecure");
+  assert.match(bad.answer, /CWE-256/);
+  assert.match(bad.answer, /SQL built from user input/);
+  assert.match(bad.answer, /description, not of code/);
+  const good = await ask("Passwords are hashed with bcrypt, every query is parameterised, all traffic is HTTPS with HSTS and admins need 2FA.");
+  assert.equal(good.verdict, "Secure");
+  assert.match(good.answer, /low confidence/);
+  const notLogin = await ask("Users log in with a password hashed with bcrypt over HTTPS with 2FA and rate limiting.");
+  assert.equal(notLogin.verdict, "Secure");
+  assert.ok(!/secrets written to logs/.test(notLogin.answer));
+  const none = await ask("is my website secure?");
+  assert.equal(none.verdict, null);
+  assert.match(none.answer, /No review was possible/);
+  assert.equal((await ask("   ")).verdict, null);
+});
+
+test("security review: a package without a version lists advisories and fixes; a name with a version is checked at that version", async () => {
+  const rec = { id: "GHSA-aaaa", aliases: ["CVE-2021-23337"], summary: "Command injection", database_specific: { severity: "HIGH" }, affected: [{ package: { name: "lodash", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "4.17.21" }] }] }] };
+  const app = mk([[/osv\.dev\/v1\/query$/, (_u, init) => json({ vulns: JSON.parse(String(init?.body)).package.name === "lodash" ? [rec] : [] })]]);
+  const bare = (await get(app, "/security-review", "target=lodash")).body as any;
+  assert.equal(bare.verdict, "Needs changes");
+  assert.match(bare.answer, /CVE-2021-23337 \(high, fixed in 4\.17\.21\)/);
+  assert.match(bare.answer, /upgrade lodash to 4\.17\.21 or later/);
+  const q = (await get(app, "/security-review", "target=" + encodeURIComponent("Which versions of lodash have vulnerabilities?"))).body as any;
+  assert.equal(q.input_kind, "package");
+  const ver = (await get(app, "/security-review", "target=" + encodeURIComponent("Is lodash 4.17.15 secure?"))).body as any;
+  assert.equal(ver.dependencies_checked, 1);
+});
+
+test("tx risk: short, vague or unknown input is a 200 with no level and a plain account of what was and was not checked", async () => {
+  const app = mk([ofacList, [/rpc\.publicnode/, () => json({ jsonrpc: "2.0", id: 1, result: null })], [/blockstream/, () => new Response("Transaction not found", { status: 404 })]]);
+  for (const t of ["hello", "is this safe?", "0x" + "ab".repeat(32), "ab".repeat(32), "0x" + "99".repeat(20)]) {
+    const r = await get(app, "/tx-risk", "transaction=" + encodeURIComponent(t));
+    const b = r.body as any;
+    assert.equal(r.status, 200, t);
+    assert.equal(b.risk_level, null, t);
+    assert.equal(b.risk_score, null, t);
+    assert.ok(String(b.answer).length > 60, t);
+  }
+  const hash = (await get(app, "/tx-risk", "transaction=" + encodeURIComponent("0x" + "ab".repeat(32)))).body as any;
+  assert.match(hash.answer, /Ethereum, Base, Arbitrum One, Optimism, Polygon, BNB Smart Chain/);
+  assert.match(hash.answer, /no risk level or score is given/);
+  const ok = (await get(app, "/tx-risk", "transaction=" + encodeURIComponent("send 50 dollars to my friend"))).body as any;
+  assert.equal(ok.risk_level, "LOW");
+});
+
+test("the other routes answer a short or missing-target question with 200 and no grade, and still refuse private addresses", async () => {
+  const app = mk([]);
+  for (const [path, key, v] of [["/threat-ip", "ip", ""], ["/threat-ip", "ip", "is it bad?"], ["/api-health", "url", ""], ["/api-health", "url", "is the api ok"], ["/uptime", "url", ""], ["/contract-audit", "address", "audit my contract"], ["/contract-audit", "address", ""], ["/fraud-risk", "subject", "hi"]] as const) {
+    const r = await get(app, path, `${key}=${encodeURIComponent(v)}`);
+    assert.equal(r.status, 200, `${path} ${v}`);
+    assert.ok(String((r.body as any).answer).length > 40, `${path} ${v}`);
+  }
+  assert.equal((await get(app, "/api-health", "url=http://127.0.0.1/")).status, 400);
+  assert.equal((await get(app, "/security-review", "target=http://localhost/")).status, 400);
+});

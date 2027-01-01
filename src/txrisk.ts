@@ -53,7 +53,8 @@ export function createSanctions(ctx: Ctx) {
   async function load(t: string): Promise<Set<string> | null> {
     const c = cache.get(t);
     if (c && ctx.now() - c.at < 6 * 3600_000) return c.set;
-    const r = await ctx.fetch(`${BASE}${t}.txt`, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(Math.max(ctx.timeoutMs, 8000)) }).catch(() => null);
+    let r: Response | null = null;
+    for (let attempt = 0; attempt < 2 && !r?.ok; attempt++) r = await ctx.fetch(`${BASE}${t}.txt`, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(Math.max(ctx.timeoutMs, 8000)) }).catch(() => null);
     if (!r?.ok) return c?.set ?? null;
     const set = new Set((await r.text()).split(/\s+/).map((s) => s.trim()).filter((s) => s.length > 20).map(norm));
     if (set.size === 0) return c?.set ?? null;
@@ -67,10 +68,16 @@ export function createSanctions(ctx: Ctx) {
     for (const [t, set] of got) if (set) for (const a of addrs) { const n = norm(a); if (set.has(n) || (!a.startsWith("0x") && set.has(n.toLowerCase()))) listed.set(a, [...(listed.get(a) ?? []), t]); }
     return { listed, loaded: got.filter(([, s]) => s).map(([t]) => t), missing: got.filter(([, s]) => !s).map(([t]) => t) };
   }
-  return { screen };
+  return { screen, warm: () => screen([], TICKERS).then(() => undefined, () => undefined) };
 }
 
 async function post(ctx: Ctx, url: string, body: unknown, ms = 4500): Promise<any> {
+  // one retry: a single dropped connection must not read as "not found"
+  for (let attempt = 0; ; attempt++) {
+    try { return await post1(ctx, url, body, ms); } catch (e) { if (attempt >= 1) throw e; await new Promise((r) => setTimeout(r, 250)); }
+  }
+}
+async function post1(ctx: Ctx, url: string, body: unknown, ms: number): Promise<any> {
   const r = await ctx.fetch(url, { method: "POST", headers: { "content-type": "application/json", "user-agent": UA }, body: JSON.stringify(body), signal: AbortSignal.timeout(Math.min(ms, Math.max(ctx.timeoutMs, 4500))) });
   if (!r.ok) throw new Error(`http_${r.status}`);
   const j = (await r.json()) as { result?: unknown; error?: unknown };
