@@ -32,6 +32,16 @@ export async function ipFromText(ctx: Ctx, raw: string): Promise<{ ip: string; f
   } catch { return null; }
 }
 
+/** Asks for verified source on each chain at once; a chain whose lookup failed is asked once more and is reported as not checked, never as "not verified". */
+export async function findVerified(contract: (a: string, c: string, s: string) => Promise<Record<string, unknown>>, addr: string, chains: string[]): Promise<{ ok: { chain: string; value: Record<string, unknown> } | null; notVerified: string[]; unavailable: string[] }> {
+  const run = async (c: string) => { try { return { c, value: await contract(addr, c, "") }; } catch (e) { return { c, err: e instanceof HttpError && e.code === "contract_not_verified" ? "nv" : "unavailable" }; } };
+  let res = await Promise.all(chains.map(run));
+  const again = res.filter((r) => r.err === "unavailable");
+  if (again.length && !res.some((r) => r.value)) { const second = await Promise.all(again.map((r) => run(r.c))); res = res.map((r) => second.find((s) => s.c === r.c) ?? r); }
+  const hit = res.find((r) => r.value);
+  return { ok: hit ? { chain: hit.c, value: hit.value! } : null, notVerified: res.filter((r) => r.err === "nv").map((r) => r.c), unavailable: res.filter((r) => r.err === "unavailable").map((r) => r.c) };
+}
+
 const CHAIN_WORD = /\b(ethereum|mainnet|sepolia|optimism|bsc|bnb|polygon|matic|base|arbitrum|avalanche|avax|linea|scroll|zksync|gnosis)\b/i;
 export function createContractRoute(ctx: Ctx) {
   const contract = createContract(ctx);
@@ -48,10 +58,9 @@ export function createContractRoute(ctx: Ctx) {
     const named = chainRaw.trim() || text.match(CHAIN_WORD)?.[1] || "";
     const known = named && chainId(named) !== null;
     const tryChains = known ? [named] : ["ethereum", "base", "arbitrum", "optimism", "polygon", "bsc"];
-    const results = await Promise.allSettled(tryChains.map((c) => contract(addr, c, "")));
-    const ok = results.find((r) => r.status === "fulfilled") as PromiseFulfilledResult<Record<string, unknown>> | undefined;
-    if (ok) return { ...ok.value, chains_tried: tryChains.join(", ") };
-    if (results.every((r) => r.status === "rejected" && r.reason instanceof HttpError && r.reason.status === 502)) throw (results[0] as PromiseRejectedResult).reason;
+    const found = await findVerified(contract, addr, tryChains);
+    if (found.ok) return { ...found.ok.value, chains_tried: tryChains.join(", ") };
+    if (!found.notVerified.length) throw new HttpError(502, "sourcify_unavailable", { hint: "Sourcify did not answer, so nothing is concluded about this contract" });
     const code = await Promise.all(EVM_CHAINS.map(async (ch) => {
       try {
         const r = await ctx.fetch(ch.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getCode", params: [addr, "latest"] }), signal: AbortSignal.timeout(5000) });
@@ -61,6 +70,6 @@ export function createContractRoute(ctx: Ctx) {
     }));
     const deployed = code.filter((x) => x.bytes > 0);
     const where = deployed.length ? `contract code exists on ${deployed.map((x) => `${x.chain} (${x.bytes} bytes)`).join(", ")}` : code.every((x) => x.bytes < 0) ? "the chains could not be queried for code just now" : "no contract code was found at this address on Ethereum, Base, Arbitrum, Optimism, Polygon or BNB Chain (it may be a wallet, not deployed, or on another chain)";
-    return nothing(`${addr} has no verified source on Sourcify for ${tryChains.join(", ")}${named && !known ? ` (the chain "${named}" is not supported here, so the common chains were tried)` : ""}, so its code was NOT audited. What was checked: Sourcify's verified-source records and the deployed bytecode size (${where}). What was not checked: what the code does, admin keys, liquidity and audits. This says nothing about whether the contract is safe. To get an audit, verify the source on Sourcify or the block explorer, or paste the Solidity here.`, { address: addr, chains_tried: tryChains.join(", "), bytecode: where });
+    return nothing(`${addr} has no verified source on Sourcify for ${found.notVerified.join(", ")}${found.unavailable.length ? ` (Sourcify did not answer for ${found.unavailable.join(", ")}, so those were not checked)` : ""}${named && !known ? ` (the chain "${named}" is not supported here, so the common chains were tried)` : ""}, so its code was NOT audited. What was checked: Sourcify's verified-source records and the deployed bytecode size (${where}). What was not checked: what the code does, admin keys, liquidity and audits. This says nothing about whether the contract is safe. To get an audit, verify the source on Sourcify or the block explorer, or paste the Solidity here.`, { address: addr, chains_tried: tryChains.join(", "), bytecode: where });
   };
 }

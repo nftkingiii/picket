@@ -1,5 +1,6 @@
 import { HttpError, iso, type Ctx } from "./core.ts";
-import { createContract, chainId } from "./contract.ts";
+import { createContract } from "./contract.ts";
+import { findVerified } from "./friendly.ts";
 import { checkTarget, guardedRequest } from "./guard.ts";
 import { ECO, createSecurityReview, parseDeps, redactSecrets, type Sev } from "./secreview.ts";
 import { GOOD, proseScan, type ProseFinding } from "./reviewdeep.ts";
@@ -102,8 +103,9 @@ export function createReview(ctx: Ctx) {
   // ------------------------------------------------------------------------- a contract
   async function contractReview(addr: string, chainWord: string, pasted: string): Promise<Record<string, unknown>> {
     const tryChains = pasted ? [chainWord || "ethereum"] : chainWord ? [chainWord] : ["ethereum", "base", "arbitrum", "optimism", "polygon", "bsc"];
-    const results = await Promise.allSettled(tryChains.map((c) => contract(addr, c, pasted)));
-    const ok = results.map((r, i) => (r.status === "fulfilled" ? { c: tryChains[i]!, r: r.value } : null)).find(Boolean);
+    const found = pasted ? null : await findVerified(contract, addr, tryChains);
+    const pastedRes = pasted ? await contract(addr, tryChains[0]!, pasted) : null;
+    const ok = pastedRes ? { c: tryChains[0]!, r: pastedRes } : found?.ok ? { c: found.ok.chain, r: found.ok.value } : null;
     if (ok) {
       const c = ok.r as Record<string, any>;
       const high = Number(c.high), med = Number(c.medium), low = Number(c.low);
@@ -127,7 +129,7 @@ export function createReview(ctx: Ctx) {
       } catch { return { chain: ch.name, bytes: -1 }; }
     }));
     const deployed = code.filter((x) => x.bytes > 0);
-    const failedOnly = results.every((r) => r.status === "rejected" && /unavailable/.test(String((r.reason as { message?: string })?.message ?? "")));
+    const failedOnly = !!found && found.unavailable.length > 0;
     const where = deployed.length ? `contract code exists on ${deployed.map((x) => `${x.chain} (${x.bytes} bytes)`).join(", ")}` : code.every((x) => x.bytes < 0) ? "the chains could not be queried for code just now" : "no contract code was found at this address on Ethereum, Base, Arbitrum, Optimism, Polygon or BNB Chain (it may be a wallet, undeployed, or on another chain)";
     const unverified = deployed.length > 0;
     return base({

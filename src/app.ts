@@ -96,6 +96,7 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
     try {
       const body = await route(query);
       const e = explain(path, body);
+      if (body.resolved_from) e.answer = `${body.resolved_from} resolves to ${body.ip}. ${e.answer}`;
       const summary = SUMMARY.has(path) ? { summary: body.summary ?? e.answer } : {};
       return { status: 200, body: { ...body, ...summary, ...e, confidence: Math.round(e.confidence * 100) / 100 } };
     } catch (e) {
