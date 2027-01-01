@@ -318,7 +318,7 @@ export function createSecurityReview(ctx: Ctx, fetchFn = ctx.fetch) {
     const top = all[0];
     return {
       verdict, vulnerability_count: vulnCount, dependency_vulnerabilities: depVulns, advisories_without_version: bareCount, code_findings: all.length,
-      critical_or_high: crit + high, issues: [...new Set(issues.map((i) => i.label))].slice(0, 15).join(", ") || "none",
+      critical_or_high: crit + high, issues: [...new Set(issues.map((i) => i.label))].slice(0, 15),
       findings: all.slice(0, 25).map((f) => `${f.line ? `line ${f.line} ` : ""}${f.sev} ${f.cwe} ${f.name}${f.shown && f.line ? `: ${f.shown}` : ""}${f.why ? ` | why: ${f.why}` : ""}${f.fix ? ` | fix: ${f.fix}` : ""}`).join(" || ") || "none",
       most_serious: top ? `${one(top)}${top.shown && top.line ? `: ${top.shown}` : ""}` : "none", why_exploitable: top?.why || "none", fix: top?.fix || bareFix || "none",
       other_findings: all.slice(1, 8).map(one).join("; ") || "none",

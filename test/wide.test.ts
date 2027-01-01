@@ -12,6 +12,7 @@ const text = (s: string) => new Response(s, { status: 200 });
 const NOW = Date.parse("2026-12-31T12:00:00Z");
 const q = (s: string) => new URLSearchParams(s);
 const FEEDS: Route[] = [
+  [/greensnow|feeds\.dshield|emerging-Block-IPs/, () => new Response("")],
   [/feodotracker/, () => text("5.5.5.50\n")], [/spamhaus\.org\/drop/, () => text('{"cidr":"6.6.6.0/24"}\n')], [/emergingthreats/, () => text("7.7.7.10\n")],
   [/cinsscore/, () => text("7.7.7.11\n")], [/check\.torproject\.org/, () => text("ExitAddress 7.7.7.99 2026-12-31 10:00:00\n")], [/firehol/, () => text("45.0.0.0/16\n")],
   [/blocklist\.de/, () => text("7.7.7.55\n")], [/stamparm\/ipsum/, () => text("185.220.101.4\t3\n")],
@@ -100,7 +101,7 @@ test("security review: a vulnerable dependency is counted once per advisory and 
   const r = (await get(app, "/security-review", "target=" + encodeURIComponent("lodash@4.17.15\nexpress@4.18.2"))).body as any;
   assert.equal(r.vulnerability_count, 1);
   assert.equal(r.verdict, "Insecure");
-  assert.match(r.issues, /CVE-2021-23337/);
+  assert.match(String(r.issues), /CVE-2021-23337/);
   const clean = (await get(app, "/security-review", "target=express@4.18.2")).body as any;
   assert.equal(clean.vulnerability_count, 0);
   assert.equal(clean.verdict, "Secure");
@@ -218,7 +219,7 @@ test("risk: facts are read and each rule is named; the score combines the weight
   assert.match(r.answer, /not proof the activity is safe/);
   const hi = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("Urgent: wire of $15,000 in gift cards to a new payee, 7 transfers in 10 minutes, CVV failed"))).body as any;
   assert.equal(hi.risk_level, "CRITICAL");
-  assert.match(hi.signals, /velocity/);
+  assert.match(String(hi.signals), /velocity/);
 });
 
 test("risk: too few facts is refused, a non-USD amount is not scored, and a blocklisted IP adds a named rule", async () => {
@@ -230,9 +231,9 @@ test("risk: too few facts is refused, a non-USD amount is not scored, and a bloc
   assert.equal(((await get(app, "/fraud-risk", "")).body as any).risk_level, null);
   const n = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("transfer of NGN 5,000,000 to a new payee"))).body as any;
   assert.match(n.not_scored, /NGN/);
-  assert.ok(!/large-amount/.test(n.signals));
+  assert.ok(!/large-amount/.test(String(n.signals)));
   const ip = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("login from 5.5.5.50 on a new device, 4 failed login attempts"))).body as any;
-  assert.match(ip.signals, /ip-on-blocklists/);
+  assert.match(String(ip.signals), /ip-on-blocklists/);
 });
 
 test("risk: a missing IP feed refuses instead of scoring lower", async () => {
@@ -249,7 +250,7 @@ test("tx risk: a transfer to a sanctioned address is CRITICAL, a plain one is LO
   const bad = mk([ofacList, rpcRoute({ from: "0x" + "22".repeat(20), to: SANCT, value: "0x0", input: "0x", blockNumber: "0x10" }, { status: "0x1" })]);
   const r = (await get(bad, "/tx-risk", "transaction=" + HASH)).body as any;
   assert.equal(r.risk_level, "CRITICAL");
-  assert.match(r.signals, /ofac-sanctioned-recipient/);
+  assert.match(String(r.signals), /ofac-sanctioned-recipient/);
   const ok = mk([ofacList, rpcRoute({ from: "0x" + "22".repeat(20), to: "0x" + "33".repeat(20), value: "0xde0b6b3a7640000", input: "0x", blockNumber: "0x10" }, { status: "0x1" })]);
   const o = (await get(ok, "/tx-risk", "transaction=" + HASH)).body as any;
   assert.equal(o.risk_level, "LOW");
@@ -270,11 +271,11 @@ test("tx risk: a transfer to a sanctioned address is CRITICAL, a plain one is LO
   assert.equal((ms.body as any).risk_level, null);
   assert.match((ms.body as any).answer, /No transaction with this hash was found/);
   const unl = mk([ofacList, rpcRoute({ from: "0x" + "22".repeat(20), to: "0x" + "33".repeat(20), value: "0x0", input: "0x095ea7b3" + "0".repeat(24) + "44".repeat(20) + "f".repeat(64), blockNumber: "0x10" }, { status: "0x1" })]);
-  assert.match(((await get(unl, "/tx-risk", "transaction=" + HASH)).body as any).signals, /unlimited-approval/);
+  assert.match(String(((await get(unl, "/tx-risk", "transaction=" + HASH)).body as any).signals), /unlimited-approval/);
   const addr = await get(mk([ofacList]), "/tx-risk", "transaction=" + "0x" + "99".repeat(20));
   assert.equal(addr.status, 200);
-  assert.equal((addr.body as any).risk_level, null);
-  assert.match((addr.body as any).answer, /not proof that an address is safe/);
+  assert.equal((addr.body as any).risk_level, "LOW");
+  assert.match((addr.body as any).answer, /not proof that the address is safe/);
   const sanc = (await get(mk([ofacList]), "/tx-risk", "transaction=" + SANCT)).body as any;
   assert.equal(sanc.risk_level, "CRITICAL");
 });
@@ -336,7 +337,7 @@ const CASES: [string, string, { has?: string[]; not?: string[]; calm?: string[] 
   ["No VPN, no chargebacks, usual device, $45 purchase at 14:20", "LOW", { not: ["anonymised-connection", "chargeback-history"], calm: ["no VPN", "no chargebacks"] }],
   ["Billing country Nigeria, shipping country Nigeria, $60", "LOW", { not: ["country-mismatch"] }],
   ["Customer is in Nigeria and the order is $80 on the usual device", "LOW", { not: ["country-mismatch", "sanctioned-or-high-risk-country"] }],
-  ["Order from Iran, $50, usual device, customer for 2 years", "LOW", { not: ["sanctioned-or-high-risk-country", "country-mismatch"] }],
+  ["Order from Iran, $50, usual device, customer for 2 years", "MEDIUM", { has: ["embargoed-jurisdiction"], not: ["country-mismatch"] }],
   ["IP in Russia, card issued in Germany, $150 order", "MEDIUM", { has: ["country-mismatch"] }],
   ["Billing in Ghana, phone number from Kenya, $30", "MEDIUM", { has: ["country-mismatch"] }],
   ["Chargeback history of 2 disputes, $700 order", "MEDIUM", { has: ["chargeback-history"] }],
@@ -362,9 +363,9 @@ test("fraud: 24 descriptions give the right level, the right rules, and calm fac
     const r = await get(app, "/fraud-risk", "subject=" + encodeURIComponent(text));
     assert.equal(r.status, 200, text);
     const b = r.body as any;
-    assert.equal(b.risk_level, lvl, `${text} -> ${b.risk_level} ${b.risk_score} ${b.signals}`);
-    for (const h of e.has ?? []) assert.match(b.signals, new RegExp(h), `${text}: missing ${h}`);
-    for (const n of e.not ?? []) assert.ok(!new RegExp(n).test(b.signals), `${text}: should not fire ${n} (${b.signals})`);
+    assert.equal(b.risk_level, lvl, `${text} -> ${b.risk_level} ${b.risk_score} ${String(b.signals)}`);
+    for (const h of e.has ?? []) assert.match(String(b.signals), new RegExp(h), `${text}: missing ${h}`);
+    for (const n of e.not ?? []) assert.ok(!new RegExp(n).test(String(b.signals)), `${text}: should not fire ${n} (${String(b.signals)})`);
     for (const c of e.calm ?? []) assert.match(b.low_risk_facts, new RegExp(c, "i"), `${text}: calm ${c}`);
   }
   const low = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("Customer for 6 years, usual device, home address, $20 order"))).body as any;
@@ -509,10 +510,10 @@ test("negation reaches across 'history of' to its object but not past a number o
       const r = await get(app, path, `${key}=` + encodeURIComponent(text));
       assert.equal(r.status, 200, `${path} ${text}`);
       const b = r.body as any;
-      if (lvl === "LOW") assert.equal(b.risk_level, "LOW", `${path} "${text}" -> ${b.risk_level} ${b.signals}`);
+      if (lvl === "LOW") assert.equal(b.risk_level, "LOW", `${path} "${text}" -> ${b.risk_level} ${String(b.signals)}`);
       else assert.notEqual(b.risk_level, "LOW", `${path} "${text}"`);
-      for (const h of has) assert.match(b.signals, new RegExp(h), `${path} "${text}" fire ${h}`);
-      for (const n of not) assert.ok(!new RegExp(n).test(b.signals), `${path} "${text}" not ${n}: ${b.signals}`);
+      for (const h of has) assert.match(String(b.signals), new RegExp(h), `${path} "${text}" fire ${h}`);
+      for (const n of not) assert.ok(!new RegExp(n).test(String(b.signals)), `${path} "${text}" not ${n}: ${String(b.signals)}`);
     }
   }
   const r = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("trusted customer 5 years no disputes same device"))).body as any;
@@ -590,7 +591,7 @@ test("security review: a package without a version lists advisories and fixes; a
 
 test("tx risk: short, vague or unknown input is a 200 with no level and a plain account of what was and was not checked", async () => {
   const app = mk([ofacList, [/rpc\.publicnode/, () => json({ jsonrpc: "2.0", id: 1, result: null })], [/blockstream/, () => new Response("Transaction not found", { status: 404 })]]);
-  for (const t of ["hello", "is this safe?", "0x" + "ab".repeat(32), "ab".repeat(32), "0x" + "99".repeat(20)]) {
+  for (const t of ["hello", "is this safe?", "0x" + "ab".repeat(32), "ab".repeat(32)]) {
     const r = await get(app, "/tx-risk", "transaction=" + encodeURIComponent(t));
     const b = r.body as any;
     assert.equal(r.status, 200, t);

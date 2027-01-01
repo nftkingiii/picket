@@ -100,17 +100,21 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
       const who = b.known_service ? `${b.ip} is ${b.known_service}, operated by ${b.operator}, a well-known public service. ` : "";
       if (b.reputation === "not_public")
         return { answer: `Not a public address: ${b.ip} is ${String(b.address_note).replace(/\.$/, "")}. No public IP feed can list it, so none was consulted and there is no reputation to report. This is neither a safe nor a malicious verdict.`, confidence: 0.9, reason: `Address class: ${b.address_class}. Private, loopback and reserved ranges are not routed on the public internet.` };
+      const netText = b.network_owner || b.country ? ` Network: ${[b.network_owner, b.country].filter(Boolean).join(", ")}${b.hosting_provider ? "; a hosting or data-centre range, so traffic from it is often automated or relayed" : ""}${b.anonymising_proxy ? "; flagged as an anonymising proxy or VPN" : ""}.` : "";
       if (b.reputation === "not_checked")
-        return { answer: `${who}No listing found: ${b.ip} is an IPv6 address and the free feeds used here are IPv4 only, so no list was checked. This is not proof it is safe.`, confidence: 0.3, reason: "No IPv6 feed was consulted." };
+        return { answer: `${who}No listing found: ${b.ip} is an IPv6 address and the free blocklists used here are IPv4 only, so only network context was checked.${netText} This is not proof it is safe. Recommended action: treat as unknown; apply normal monitoring.`, confidence: 0.3, reason: "No IPv6 blocklist was consulted." };
       const missingPart = /\((not loaded[^)]*)\)/.exec(String(b.sources_checked));
       const tor = b.tor_relay && !/^not (?:a Tor relay|checked)/.test(String(b.tor_relay)) ? ` Tor: ${b.ip} is ${b.tor_relay}.` : b.tor_relay === "not a Tor relay" ? " Tor: not a Tor relay according to the Tor Project's own relay directory." : "";
-      return {
+      const action = b.malicious ? (Number(b.detections) >= 2 || b.risk_level === "CRITICAL" ? " Recommended action: block or challenge traffic from this address and review recent activity from it." : " Recommended action: treat as elevated risk: require step-up verification, rate-limit and monitor; one listing, especially Tor or VPN, is context and not proof of an attack.") : " Recommended action: no block is warranted from these sources; keep normal monitoring.";
+      const out = {
         answer: b.malicious
-          ? `${who}Poor reputation: ${b.ip} is listed by ${b.detections} of ${b.sources_count} sources (${b.flagged_by}). Risk score ${b.risk_score}/100, a count of listings and not a probability.${tor}${/Tor/.test(String(b.flagged_by)) ? " A Tor exit listing identifies the address as public anonymising infrastructure that abusive traffic often uses; it is not evidence of an attack from this address." : ""} Sources checked: ${String(b.sources_checked).replace(/ \(not loaded.*$/, "")}.${missingPart ? ` Not checked: ${missingPart[1]!.replace("not loaded, so not checked: ", "")}.` : ""} Lists: ${b.feed_freshness}.`
-          : `${who}No listing found: ${b.ip} is on none of the ${b.sources_count} sources checked (${String(b.sources_checked).replace(/ \(not loaded.*$/, "")}), risk score 0/100.${tor}${missingPart ? ` Not checked because they did not load: ${missingPart[1]!.replace("not loaded, so not checked: ", "")}.` : ""} Lists: ${b.feed_freshness}. Absence from lists is not proof of safety; it only means these sources do not contain it.`,
+          ? `${who}Poor reputation: ${b.ip} is listed by ${b.detections} of ${b.sources_count} sources (${b.flagged_by}). Risk level ${b.risk_level ?? "elevated"}, score ${b.risk_score}/100, a count of listings and not a probability.${netText}${tor}${/Tor/.test(String(b.flagged_by)) ? " A Tor exit listing identifies the address as public anonymising infrastructure that abusive traffic often uses; it is not evidence of an attack from this address." : ""} Sources checked: ${String(b.sources_checked).replace(/ \(not loaded.*$/, "")}.${missingPart ? ` Not checked: ${missingPart[1]!.replace("not loaded, so not checked: ", "")}.` : ""} Lists: ${b.feed_freshness}.`
+          : `${who}No listing found: ${b.ip} is on none of the ${b.sources_count} sources checked (${String(b.sources_checked).replace(/ \(not loaded.*$/, "")}), risk score 0/100 (LOW).${netText}${tor}${missingPart ? ` Not checked because they did not load: ${missingPart[1]!.replace("not loaded, so not checked: ", "")}.` : ""} Lists: ${b.feed_freshness}. Absence from lists is not proof of safety; it only means these sources do not contain it.`,
         confidence: b.malicious ? (b.detections >= 2 ? 0.95 : 0.85) : missingPart ? 0.5 : b.known_service ? 0.8 : 0.7,
         reason: `Checked ${b.sources_checked}. Absence from public feeds does not clear an address. Lists were fetched live: ${b.feed_freshness}.`,
       };
+      out.answer += action;
+      return out;
     }
     case "/vuln-triage":
       return {
@@ -160,23 +164,53 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
     case "/fraud-risk":
     case "/tx-risk":
       if (b.risk_level === null) return { answer: String(b.message), confidence: 0.5, reason: `${b.method} ${b.scope}${b.screening ? ` Screening source: ${b.screening}.` : ""}` };
-      if (b.assessment === "prohibited") return { answer: `Prohibited (${b.risk_level}, score ${b.risk_score}): ${String(b.signals).split(" | ").filter((x) => x.startsWith("ofac")).map((x) => x.replace(/^ofac-sanctioned-address \(\+[\d.]+\): /, "")).join("; ")}. Do not transact; block and escalate to compliance.${b.not_listed_addresses !== "none" ? ` Not listed: ${b.not_listed_addresses} (absence from the list is not proof of safety).` : ""}`, confidence: 0.95, reason: `Screened against ${b.screening}. ${b.method}` };
-      const calmOnly = !b.chain && !b.rules_triggered && b.low_risk_facts !== "none";
-      if (calmOnly) {
-        const have = `${b.facts_read} ${b.low_risk_facts}`.toLowerCase();
-        const missing = ([["amount", /amount/], ["payee", /payee/], ["device", /device/], ["account age", /account|customer \(/], ["countries", /countr/], ["failed attempts", /failed/], ["chargebacks", /chargeback/]] as [string, RegExp][]).filter(([, re]) => !re.test(have)).map(([n]) => n);
-        return {
-          answer: `LOW risk (score ${b.risk_score}, low confidence): no risk fact was stated, and the text gives calm facts: ${b.low_risk_facts}. Not stated, so not assumed fine: ${missing.join(", ") || "nothing else"}. This is not proof the activity is safe.`,
-          confidence: 0.35,
-          reason: `${b.method} Facts read: ${b.facts_read}. Only calm facts were supplied, so the level is LOW with low confidence; any stated risk fact would decide the level instead.`,
-        };
-      }
-      return {
-        answer: `${b.chain ? `${b.chain} transaction found (${b.facts_read}). ` : ""}${b.risk_level} risk (score ${b.risk_score}): ${b.rules_triggered ? `${b.rules_triggered} rule(s) fired. ${String(b.signals).split(" | ").slice(0, 5).join("; ")}.` : `no rule fired on the facts supplied.${b.low_risk_facts !== "none" ? ` Facts that point to low risk: ${b.low_risk_facts}.` : ""} This is not proof the activity is safe.`}`,
-        confidence: b.chain ? 0.85 : 0.6,
-        reason: `${b.method} Facts read: ${b.facts_read}.${b.screening ? ` Screened against ${b.screening}.` : ""}`,
-      };
+      if (b.assessment === "prohibited") return { answer: `Prohibited (${b.risk_level}, score ${b.risk_score}): ${((Array.isArray(b.signals) ? b.signals : String(b.signals).split(" | ")) as string[]).filter((x) => x.startsWith("ofac")).map((x) => x.replace(/^ofac-sanctioned-[a-z]+ \(\+[\d.]+\): /, "")).join("; ")}. Do not transact; block and escalate to compliance.${b.not_listed_addresses !== "none" ? ` Not listed: ${b.not_listed_addresses} (absence from the list is not proof of safety).` : ""}`, confidence: 0.95, reason: `Screened against ${b.screening}. ${b.method}` };
+      if (b.assessment === "screening_only") return { answer: `LOW risk (score ${b.risk_score}, low confidence): ${String(b.not_listed_addresses)} ${String(b.not_listed_addresses).includes(",") ? "have" : "has"} no match on the ${b.lists_loaded} sanctions lists (${b.screening}). This is a sanctions screening only: on-chain behaviour, mixer exposure, scam reports, the counterparty and the purpose were not assessed, and no match is not proof that the address is safe. Recommended action: proceed if the payment purpose and counterparty are known and expected; for a larger or unfamiliar payment send the amount, chain and purpose for a fuller assessment.`, confidence: 0.4, reason: `Screened against ${b.screening}; ${b.lists_loaded}. ${b.method}` };
+      return fraudAnswer(b, path);
     default:
       return { answer: "", confidence: 0, reason: "" };
   }
+}
+
+const ACTION: Record<string, string> = {
+  LOW: "Recommended action: proceed with normal monitoring.",
+  MEDIUM: "Recommended action: hold for manual review or step-up verification (call-back on a known number, 3-D Secure, or proof of identity) before releasing funds.",
+  HIGH: "Recommended action: do not release; verify through an independent channel and escalate to the fraud or compliance team.",
+  CRITICAL: "Recommended action: block and freeze, escalate immediately, preserve the evidence and consider a suspicious-activity report.",
+};
+
+/** A reasoned answer for fraud and transaction risk: the grade, the decisive signals in plain words, the calm facts that were weighed, what was not stated, and the action. */
+function fraudAnswer(b: Record<string, unknown>, path: string): { answer: string; confidence: number; reason: string } {
+  if (b.model_used === true) {
+    const level = String(b.risk_level);
+    const sigs = (Array.isArray(b.signals) ? b.signals : []) as string[];
+    const ruleReasons = sigs.filter((s) => !s.startsWith("model: ")).slice(0, 4).map((s) => s.replace(/^[a-z0-9-]+ \(\+[\d.]+\): /, ""));
+    return {
+      answer: `${level} risk (score ${b.risk_score}), assessed with a language model (${b.model_name}) on top of the rule score (${b.rule_level ?? "no level"}, ${b.rule_score ?? "no score"}): ${b.model_summary}${ruleReasons.length ? ` Rule signals: ${ruleReasons.join("; ")}.` : ""} ${b.model_action ?? ACTION[level]}`,
+      confidence: 0.7,
+      reason: `A language model graded the text as data and could move the rule grade by one level down (never when a strong rule fired) or two up; sanctions and list hits are never sent to it. Rule grade: ${b.rule_level ?? "none"}. ${b.method}`,
+    };
+  }
+  const level = String(b.risk_level);
+  const sigs = (Array.isArray(b.signals) ? b.signals : []) as string[];
+  const reasons = sigs.slice(0, 5).map((s) => s.replace(/^[a-z0-9-]+ \(\+[\d.]+\): /, ""));
+  const calm = b.low_risk_facts !== "none" ? String(b.low_risk_facts) : "";
+  const have = `${b.facts_read} ${calm}`.toLowerCase();
+  const missing = ([["amount", /amount/], ["payee", /payee/], ["device", /device/], ["account age", /account|customer \(|established/], ["countries", /countr/], ["failed attempts", /failed/], ["chargebacks", /chargeback|dispute/]] as [string, RegExp][]).filter(([, re]) => !re.test(have)).map(([n]) => n);
+  const onchain = b.chain ? `${b.chain} transaction found (${b.facts_read}). ` : "";
+  let body: string;
+  if (sigs.length) {
+    body = `${level} risk (score ${b.risk_score}) because ${reasons.join("; ")}.${calm ? ` Calm facts weighed: ${calm}${b.mitigated ? " (they lowered the score)" : ""}.` : ""}`;
+  } else if (calm) {
+    body = `${level} risk (score ${b.risk_score}, low confidence): no risk fact was stated, and the text gives calm facts: ${calm}. Not stated, so not assumed fine: ${missing.join(", ") || "nothing else"}.`;
+  } else {
+    body = `${level} risk (score ${b.risk_score}, low confidence): no recognised fraud pattern is described and no calm fact is stated either, so this is the baseline reading and not a clearance. Not stated: ${missing.join(", ") || "nothing else"}.`;
+  }
+  const thin = !sigs.length;
+  const action = thin && !calm ? "Recommended action: ask for the missing facts before relying on this grade; " + ACTION[level]!.replace("Recommended action: ", "") : ACTION[level]!;
+  return {
+    answer: `${onchain}${body} ${action}${sigs.length ? "" : " This is not proof the activity is safe."}`,
+    confidence: b.chain ? 0.85 : thin ? 0.35 : Math.min(0.85, 0.55 + 0.08 * sigs.length),
+    reason: `${b.method} Facts read: ${b.facts_read}.${b.screening ? ` Screened against ${b.screening}.` : ""}${thin ? " No rule fired, so confidence is low." : ""}`,
+  };
 }

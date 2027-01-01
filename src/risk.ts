@@ -1,6 +1,7 @@
 import { HttpError, UA, iso, type Ctx } from "./core.ts";
 import { blockedAddress } from "./guard.ts";
 import type { createIpFeeds } from "./threat.ts";
+import { mitigants, typologyHits } from "./typology.ts";
 import { SDN_SOURCE, createSanctions, findAddresses, findBitcoin, findEvm, findSolana, listsFor } from "./txrisk.ts";
 
 export interface Hit { rule: string; weight: number; detail: string }
@@ -185,6 +186,9 @@ export function extractFacts(text: string): Facts {
     if (s === "yes") hit(r.id, r.w, r.detail);
     else if (s === "negated") protective.push(r.calm);
   }
+  for (const h of typologyHits(lc)) if (!hits.some((x) => x.rule === h.rule)) hits.push(h);
+  for (const m of mitigants(lc)) protective.push(m);
+  if (protective.includes("payment or change confirmed through a second channel")) for (const h of hits) if (h.rule === "invoice-redirection" || h.rule === "account-takeover") { h.weight = 0.3; h.detail += " (but it was confirmed through a second channel, which lowers it)"; }
   if (DISPOSABLE.test(t) && !hits.some((h) => h.rule === "disposable-email")) hit("disposable-email", 0.2, "disposable email domain");
   for (const [re, label] of PROTECT) { const m = lc.match(re); if (m && !negatedAt(lc, m.index!)) protective.push(label(m)); }
   return { hits, seen, unscored, protective: [...new Set(protective)] };
@@ -199,12 +203,16 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
   const sanctions = createSanctions(ctx);
 
   function reply(subject: string, hits: Hit[], seen: string[], unscored: string[], extra: Record<string, unknown> = {}, protective: string[] = [], screeningGap = false) {
-    const score = combine(hits);
+    let score = combine(hits);
+    // two or more calm facts soften a picture made only of weak signals; a strong signal is never softened
+    const mitigated = protective.length >= 2 && hits.length > 0 && Math.max(...hits.map((h) => h.weight)) < 0.25 && hits.every((h) => ["large-amount", "round-amount", "card-not-present", "odd-hours", "new-device", "rush-delivery", "high-risk-merchant"].includes(h.rule));
+    if (mitigated) score = Math.round(score * 0.6 * 100) / 100;
     // a sanctions list that did not load must never make a result look safer: without a hit the level is withheld
     if (screeningGap && level(score) === "LOW") return nullReply(subject, `The sanctions screening could not be completed (${unscored.find((x) => x.startsWith("sanctions lists not loaded")) ?? "a list did not load"}), so no level is given: a LOW here would look like a clean screening. Facts read: ${seen.join("; ") || "none"}. Try again shortly.`, { ...extra, facts_read: seen.join("; ") || "none", assessment: "screening_incomplete" });
     const r = rank(hits);
     return {
-      risk_level: level(score), risk_score: score, rules_triggered: hits.length, signals: r.map((h) => `${h.rule} (+${h.weight}): ${h.detail}`).join(" | ") || "none",
+      risk_level: level(score), risk_score: score, rules_triggered: hits.length, signals: r.map((h) => `${h.rule} (+${h.weight}): ${h.detail}`),
+      mitigated,
       facts_read: seen.join("; ") || "none", low_risk_facts: protective.join("; ") || "none", not_scored: unscored.join("; ") || "none",
       method: "Rule score: each triggered rule has a fixed weight; weights combine as 1 - product(1 - weight). Level: LOW below 0.25, MEDIUM from 0.25, HIGH from 0.5, CRITICAL from 0.75.",
       scope: "Scored only from the facts supplied and the sources named. Facts not supplied are not assumed to be fine, so LOW means no rule fired, not that the activity is safe.",
@@ -215,7 +223,7 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
   /** Nothing supports a level: risk_level and risk_score stay null, and the reply says what was checked and what would allow an assessment. */
   function nullReply(subject: string, message: string, extra: Record<string, unknown> = {}) {
     return {
-      risk_level: null, risk_score: null, rules_triggered: 0, signals: "none", facts_read: "none", low_risk_facts: "none", not_scored: "none", assessment: "not_possible", message,
+      risk_level: null, risk_score: null, rules_triggered: 0, signals: [], facts_read: "none", low_risk_facts: "none", not_scored: "none", assessment: "not_possible", message,
       method: "No rule could be applied, so no level or score is given.", scope: "A missing level is not a clean result: it means there was nothing to assess.",
       subject_length: subject.length, ...extra, checked_at: iso(ctx.now()),
     };
@@ -237,7 +245,7 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
       if (r.missing.length) unscored.push(`feeds not loaded for ${ip}: ${r.missing.join(", ")}`);
     }
     extra.ips_checked = ips.length;
-    if (hits.length === 0 && protective.length === 0 && seen.length < 2) return nullReply(subject, "Too few concrete facts to assess: no level is given, and this is not a LOW result. Add facts such as the amount, whether the payee is new or known, the billing and card countries, the device, the account age, recent failed attempts, chargebacks or how it was paid, and a rule-based score can be given.", { facts_read: seen.join("; ") || "none", low_risk_facts: protective.join("; ") || "none" });
+    if (hits.length === 0 && protective.length === 0 && seen.length < 2 && subject.trim().length < 100) return nullReply(subject, "Too few concrete facts to assess: no level is given, and this is not a LOW result. Add facts such as the amount, whether the payee is new or known, the billing and card countries, the device, the account age, recent failed attempts, chargebacks or how it was paid, and a rule-based score can be given.", { facts_read: seen.join("; ") || "none", low_risk_facts: protective.join("; ") || "none" });
     return reply(subject, hits, seen, unscored, extra, protective);
   }
 
@@ -318,11 +326,12 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
       if (listed.length) return reply(t, hits, [`${addrs.length} address(es) screened`, ...facts.seen], s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { ...extra, assessment: "prohibited" }, facts.protective);
       if (facts.hits.length) return reply(t, hits, [`${addrs.length} address(es) screened, none listed`, ...facts.seen], [...facts.unscored, ...(s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [])], { ...extra, assessment: "rule_score" }, facts.protective, s.missing.length > 0);
       const lost = s.missing.length ? ` The lists for ${s.missing.join(", ")} could not be loaded just now, so a screening against those was not done.` : "";
+      if (!s.missing.length) return reply(t, [], [`${addrs.length} address(es) screened, none listed`, ...facts.seen], facts.unscored, { ...extra, assessment: "screening_only" }, facts.protective);
       return nullReply(t, `Not listed: ${clear.map((a) => a.address).join(", ")} ${clear.length > 1 ? "do" : "does"} not appear on ${SDN_SOURCE}.${lost} Absence from a sanctions list is not proof that an address is safe: it says nothing about scams, stolen funds, mixers or a counterparty's own risk, so no risk level or score is given. For a fuller assessment add the amount, what the address is (exchange, contract, person), the chain and the reason for the payment.`, { ...extra, assessment: "not_listed" });
     }
 
     // ---- plain facts
-    if (facts.hits.length === 0 && facts.protective.length === 0 && facts.seen.length < 2)
+    if (facts.hits.length === 0 && facts.protective.length === 0 && facts.seen.length < 2 && t.length < 100)
       return nullReply(t, "This does not contain a transaction hash, a wallet address or enough facts to assess, so no risk level or score is given. Send a transaction hash (Ethereum-style 0x…, Bitcoin or Solana), the wallet address to screen against the US sanctions list, or facts such as the amount, payee, countries, device and any history.", { assessment: "insufficient_input" });
     return reply(t, facts.hits, facts.seen, facts.unscored, {}, facts.protective);
   }

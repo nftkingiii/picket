@@ -11,6 +11,7 @@ const dns = (Status: number, Answer?: { type: number; data: string; TTL?: number
 const NOW = Date.parse("2026-12-17T12:00:00Z");
 
 const FEEDS: Route[] = [
+  [/greensnow|feeds\.dshield|emerging-Block-IPs/, () => new Response("")],
   [/openphish/, () => text("https://evil-login.example-phish.com/a\n")],
   [/phish\.co\.za/, () => text("bad-domain.test\n")],
   [/hole\.cert\.pl/, () => text("certpl-bad.test\n")],

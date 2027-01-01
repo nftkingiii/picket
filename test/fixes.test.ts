@@ -10,6 +10,7 @@ const dns = (Status: number, Answer?: { type: number; data: string }[]) => json(
 const NOW = Date.parse("2026-12-23T12:00:00Z");
 
 const FEEDS: Route[] = [
+  [/greensnow|feeds\.dshield|emerging-Block-IPs/, () => new Response("")],
   [/openphish/, () => text("https://evil-login.example-phish.com/a\n")],
   [/phish\.co\.za/, () => text("bad-domain.test\n")],
   [/malware-filter/, () => text("urlhaus-bad.test\n")],

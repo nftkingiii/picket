@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { createApp } from "./app.ts";
+import { createGemini } from "./assist.ts";
 import { requestLine } from "./log.ts";
 
-const handle = createApp();
+// optional language-model step: off unless a key is set in the environment; the key is never read into logs or answers
+const ask = createGemini({ apiKey: process.env.GEMINI_API_KEY, models: process.env.GEMINI_MODELS?.split(",").map((m) => m.trim()).filter(Boolean) });
+const handle = createApp(undefined, undefined, { ask });
 const minerYaml = readFileSync(new URL("../picket.yaml", import.meta.url));
 const fullYaml = readFileSync(new URL("../picket-full.yaml", import.meta.url));
 

@@ -12,6 +12,7 @@ const EICAR256 = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd
 const EICARMD5 = "44d88612fea8a8f36de82e1278abb02f";
 
 const FEEDS: Route[] = [
+  [/greensnow|feeds\.dshield|emerging-Block-IPs/, () => new Response("")],
   [/openphish/, () => text("https://evil-login.example-phish.com/a\nhttps://docs.google.com/forms/d/BADFORM/viewform\n")],
   [/phish\.co\.za/, () => text("bad-domain.test\nsub.listed-parent.test\n")],
   [/hole\.cert\.pl/, () => text("certpl-bad.test\n")],

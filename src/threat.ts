@@ -26,6 +26,7 @@ const lines = (t: string) => t.split("\n").map((l) => l.trim()).filter((l) => l 
 const plainIps = (t: string) => ({ ips: new Set(lines(t).map((l) => ip4(l.split(/\s+/)[0]!)).filter((n): n is number => n !== null)), cidrs: [] });
 /** IPsum counts how many public blocklists carry each address; 3 or more is its own recommended cut-off. */
 const ipsum = (t: string) => ({ ips: new Set(lines(t).flatMap((l) => { const [a, n] = l.split(/\s+/); const v = ip4(a!); return v !== null && Number(n) >= 3 ? [v] : []; })), cidrs: [] });
+const dshield = (t: string) => ({ ips: new Set<number>(), cidrs: lines(t).flatMap((l): Cidr[] => { const p = l.split(/\s+/); const v = ip4(p[0] ?? ""); const len = Number(p[2]); return v !== null && len >= 8 && len <= 32 ? [[v, len]] : []; }) });
 const netset = (t: string) => {
   const ips = new Set<number>();
   const cidrs: Cidr[] = [];
@@ -61,6 +62,9 @@ export const SOURCES = [
   { name: "FireHOL level 1", url: "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset", min: 180, parse: netset, what: "on FireHOL's level 1 attack and malware blocklist" },
   { name: "blocklist.de", url: "https://lists.blocklist.de/lists/all.txt", min: 60, parse: plainIps, what: "reported for attacks in the last 48 hours" },
   { name: "Tor exit list", url: "https://check.torproject.org/exit-addresses", min: 60, parse: torExit, what: "Tor exit relay, widely used for anonymous abuse traffic" },
+  { name: "GreenSnow", url: "https://blocklist.greensnow.co/greensnow.txt", min: 120, parse: plainIps, what: "brute-force and scanning source" },
+  { name: "DShield top attackers", url: "https://feeds.dshield.org/block.txt", min: 180, parse: dshield, what: "network block with the most attack reports (SANS Internet Storm Center)" },
+  { name: "Emerging Threats block list", url: "https://rules.emergingthreats.net/fwrules/emerging-Block-IPs.txt", min: 180, parse: netset, what: "address on the Emerging Threats firewall block list" },
   { name: "IPsum (3+ blocklists)", url: "https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt", min: 360, parse: ipsum, what: "listed on three or more public blocklists" },
 ];
 

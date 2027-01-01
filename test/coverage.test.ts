@@ -13,6 +13,7 @@ const NOW = Date.parse("2026-12-31T12:00:00Z");
 const q = (s: string) => new URLSearchParams(s);
 
 const FEEDS: Route[] = [
+  [/greensnow|feeds\.dshield|emerging-Block-IPs/, () => new Response("")],
   [/feodotracker/, () => text("5.5.5.50\n")],
   [/spamhaus\.org\/drop/, () => text('{"cidr":"6.6.6.0/24"}\n')],
   [/emergingthreats/, () => text("7.7.7.10\n")],

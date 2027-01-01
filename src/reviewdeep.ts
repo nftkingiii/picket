@@ -1,4 +1,5 @@
 import type { Finding, Sev } from "./secreview.ts";
+import { EXTRA, taintScan } from "./reviewmore.ts";
 
 /** A flaw that is explained, not only named: what it is, why it can be exploited, and the concrete change that fixes it. */
 export interface Deep { id: string; cwe: string; sev: Sev; name: string; re: RegExp; why: string; fix: string; skipComment?: boolean }
@@ -71,12 +72,13 @@ export function deepScan(src: string): (Finding & { why: string; fix: string; na
   const lines = src.split(/\r?\n/);
   lines.forEach((text, i) => {
     const t = text.length > 2000 ? text.slice(0, 2000) : text;
-    for (const r of DEEP) {
+    for (const r of [...DEEP, ...EXTRA]) {
       if (r.skipComment && COMMENT.test(t)) continue;
       if (!r.re.test(t)) continue;
       out.push({ rule: r.id, severity: r.sev, cwe: r.cwe, line: i + 1, what: r.name, shown: t.trim().slice(0, 90), why: r.why, fix: r.fix, name: r.name });
     }
   });
+  for (const f of taintScan(src)) if (!out.some((o) => o.line === f.line && o.cwe === f.cwe)) out.push(f);
   // context rules: the same token-making call is only a weakness when the text says it guards something
   const text = src.toLowerCase();
   return out.filter((f) => {

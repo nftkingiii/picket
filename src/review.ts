@@ -198,7 +198,7 @@ export function createReview(ctx: Ctx) {
         }
       }
     }
-    if (!named && (!isCode || t.split(/\r?\n/).some((l) => /^\s*(?:#|\/\/)\s*\w+(?:\s+\w+){3,}/.test(l)))) {
+    if ((!isCode || t.split(/\r?\n/).some((l) => /^\s*(?:#|\/\/)\s*\w+(?:\s+\w+){3,}/.test(l)))) {
       const proseText = t.split(/\r?\n/).map((l) => l.replace(/^\s*(?:#|\/\/|\*|--)\s*/, "")).filter((l) => l.trim().split(/\s+/).length >= 3 && (!isCode || /^\s*(?:#|\/\/)/.test(l))).join(". ") || (isCode ? "" : t);
       const p = proseScan(proseText);
       prose = p.findings; good = p.good;
@@ -234,7 +234,7 @@ export function createReview(ctx: Ctx) {
         res.package_advisories !== "none" ? `Package advisories: ${res.package_advisories}` : "",
         res.dependencies_not_checked !== "none" ? `Not checked (no exact version given): ${res.dependencies_not_checked}.` : "",
         bare.length ? "Give the exact version you run (name@version) to see which of these apply." : "",
-        pkg && !bare.length && res.issues !== "none" ? `Advisories include ${String(res.issues).split(", ").filter((x) => !x.startsWith("CWE-")).slice(0, 6).join(", ")}; upgrade to a release that no longer appears in them.` : "",
+        pkg && !bare.length && (res.issues as string[]).length ? `Advisories include ${(res.issues as string[]).filter((x) => !x.startsWith("CWE-")).slice(0, 6).join(", ")}; upgrade to a release that no longer appears in them.` : "",
       ].filter(Boolean).join(" ") + kindNote;
     } else if (res.dependencies_not_checked !== "none" || res.package_lookup_failed !== "none") {
       res.headline = `Needs changes: the review is incomplete. ${res.dependencies_not_checked !== "none" ? `Not checked (no exact version given): ${res.dependencies_not_checked}. ` : ""}${res.package_advisories !== "none" ? `Advisory lookup without a version: ${res.package_advisories} ` : ""}${res.package_lookup_failed !== "none" ? `The advisory lookup for ${res.package_lookup_failed} did not answer. ` : ""}Write each dependency with its exact version (lodash@4.17.15, django==2.2) for a verdict.`;

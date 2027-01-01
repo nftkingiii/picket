@@ -35,7 +35,11 @@ export function findUrl(v: string): string {
   return (m?.[0] ?? s).replace(/[.,;:!?]+$/, "");
 }
 
+import { mergeReview, mergeRisk, refineReview, refineRisk, type Ask } from "./assist.ts";
+
 export interface Deps {
+  /** Optional language-model step for free text; absent means the rules answer alone. */
+  ask?: Ask & { models?: string[] };
   resolve?: Resolve;
   probe?: Probe;
   request?: Requester;
@@ -79,10 +83,10 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
     "/uptime": (q) => orNoInput(ctx, ["missing_url", "invalid_url", "invalid_host"], "No web address or host name was found in the question, so nothing was checked. Send a URL or host name such as example.com. Private and internal hosts are never contacted.", { health_verdict: null, status: null }, () => live.uptime(findUrl(p(q, "url", "host", "domain", "target", "service", "question", "query")))),
     "/api-health": (q) => orNoInput(ctx, ["missing_url", "invalid_url", "invalid_host"], "No API address or host name was found in the question, so nothing was checked. Send the endpoint URL (for example https://api.example.com/health) or a host name. Private and internal hosts are never contacted.", { health_verdict: null, status: null }, () => live.apiHealth(findUrl(p(q, "url", "endpoint", "api", "target", "host", "domain", "service", "question", "query")))),
     "/payment-verify": (q) => payment({ bin: p(q, "bin"), card: p(q, "card_number", "card", "number", "pan"), iban: p(q, "iban"), routing: p(q, "routing", "aba", "routing_number") }),
-    "/security-review": (q) => review(p(q, "target", "dependencies", "code", "package")),
+    "/security-review": async (q) => { const text = p(q, "target", "dependencies", "code", "package"); const base = (await review(text)) as Record<string, unknown>; return mergeReview(base, await refineReview(deps.ask, text, base)); },
     "/contract-audit": (q) => contract(p(q, "address", "contract", "target"), p(q, "chain", "network", "chain_id"), p(q, "source", "code")),
-    "/fraud-risk": (q) => risk.fraud(p(q, "subject", "details")),
-    "/tx-risk": (q) => risk.tx(p(q, "transaction", "tx", "hash", "tx_hash")),
+    "/fraud-risk": async (q) => { const text = p(q, "subject", "details"); const base = (await risk.fraud(text)) as Record<string, unknown>; return mergeRisk(base, await refineRisk(deps.ask, "fraud", text, base)); },
+    "/tx-risk": async (q) => { const text = p(q, "transaction", "tx", "hash", "tx_hash"); const base = (await risk.tx(text)) as Record<string, unknown>; return mergeRisk(base, await refineRisk(deps.ask, "tx", text, base)); },
     "/threat": (q) => threat(p(q, "indicator", "ip", "domain", "url", "hash")),
   };
 
