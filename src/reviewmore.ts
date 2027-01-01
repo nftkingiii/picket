@@ -111,7 +111,10 @@ export function taintScan(src: string): (Finding & { why: string; fix: string; n
         const pasted = /["'`]\s*(?:\+|%|\.format|\|\|)|(?:\+|%)\s*\w|\bf["']|\$\{|#\{|\{\w+\}|\bSprintf|\$\w+\s*["']|["'][^"']*\$\w+/.test(tail);
         if (!pasted) continue;
       }
-      if (s.id === "taint-xss" && !/[<>]|\binnerHTML|\bouterHTML|document\.write|\.html\(|\becho\b|\bprint\b|res\.(?:send|write)|Html\.Raw|dangerouslySetInnerHTML/.test(text)) continue;
+      if (s.id === "taint-xss") {
+        const viaLine = via ? lines[(tainted.get(via) ?? 1) - 1] ?? "" : "";
+        if (!/[<>]/.test(text) && !/<[a-zA-Z\/]/.test(viaLine) && !/\binnerHTML|\bouterHTML|document\.write|\.html\(|\becho\b|Html\.Raw|dangerouslySetInnerHTML|res\.(?:send|write)\s*\(\s*`/.test(text)) continue;
+      }
       out.push({ rule: s.id, severity: s.sev, cwe: s.cwe, line: i + 1, what: s.name, shown: text.trim().slice(0, 90), why: s.why, fix: s.fix, name: s.name });
     }
   });

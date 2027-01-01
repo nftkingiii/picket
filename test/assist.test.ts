@@ -129,3 +129,31 @@ test("gemini transport: key in a header only, JSON schema output, data quoted, n
   const slow = createGemini({ apiKey: "K", timeoutMs: 1200, fetch: (_u, init) => new Promise((_res, rej) => init!.signal!.addEventListener("abort", () => rej(Object.assign(new Error("t"), { name: "TimeoutError" })))) as Promise<Response>, models: ["a"] })!;
   await assert.rejects(() => slow({ system: "s", input: {}, schema: {} }));
 });
+
+test("threat-ip: network owner and proxy flag are context, DNS blocklists add named listings, a public resolver is never called a proxy", async () => {
+  const ctx: Ctx = {
+    now: () => NOW, timeoutMs: 1000,
+    fetch: async (url) => {
+      if (/ip-api\.com.*9\.9\.9\.9|ip-api\.com\/json\/9\.9\.9\.9/.test(url)) return json({ status: "success", country: "Switzerland", isp: "Quad9", org: "Quad9", as: "AS19281 Quad9", proxy: true, hosting: false, mobile: false });
+      if (/ip-api\.com\/json\/203\.0\.113\./.test(url) || /ip-api\.com.*185\.199/.test(url)) return json({ status: "success", country: "Germany", isp: "Example Hosting", org: "Example Hosting GmbH", as: "AS64500 Example", proxy: true, hosting: true, mobile: false });
+      if (/ip-api\.com\/json\/45\.33\.32\.7/.test(url)) return json({ status: "success", country: "France", org: "Acme Hosting", as: "AS64501 Acme", proxy: false, hosting: true, mobile: false });
+      if (/dns\.google\/resolve/.test(url)) return json({ Status: /7\.32\.33\.45\.dnsbl\.dronebl\.org/.test(url) ? 0 : 3, Answer: /7\.32\.33\.45\.dnsbl\.dronebl\.org/.test(url) ? [{ name: "x", type: 1, TTL: 60, data: "127.0.0.9" }] : undefined });
+      if (/onionoo/.test(url)) return json({ relays: [] });
+      if (/spamhaus/.test(url)) return new Response('{"cidr":"6.6.6.0/24"}\n');
+      if (/check\.torproject|feodotracker|emergingthreats|cinsscore|blocklist\.de|stamparm|firehol|greensnow|dshield/.test(url)) return new Response("1.2.3.4\n");
+      if (/known_exploited/.test(url)) return json({ vulnerabilities: [] });
+      throw new Error("unrouted " + url);
+    },
+  };
+  const a = createApp(ctx);
+  const resolver = (await a("/threat-ip", q("ip=9.9.9.9"))).body as any;
+  assert.equal(resolver.malicious, false);
+  assert.match(resolver.answer, /Network: Quad9/);
+  const bl = (await a("/threat-ip", q("ip=45.33.32.7"))).body as any;
+  assert.equal(bl.malicious, true);
+  assert.match(bl.flagged_by, /DroneBL/);
+  assert.equal(bl.hosting_provider, true);
+  assert.match(bl.answer, /Recommended action/);
+  assert.match(bl.answer, /hosting or data-centre range/);
+  assert.equal(bl.risk_level, "CRITICAL");
+});
