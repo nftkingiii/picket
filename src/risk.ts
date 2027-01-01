@@ -1,6 +1,7 @@
 import { HttpError, UA, iso, type Ctx } from "./core.ts";
 import { blockedAddress } from "./guard.ts";
 import type { createIpFeeds } from "./threat.ts";
+import { SDN_SOURCE, createSanctions, findAddresses, findBitcoin, findEvm, findSolana, listsFor } from "./txrisk.ts";
 
 export interface Hit { rule: string; weight: number; detail: string }
 export interface Facts { hits: Hit[]; seen: string[]; unscored: string[]; protective: string[] }
@@ -188,30 +189,8 @@ export const level = (s: number) => (s >= 0.75 ? "CRITICAL" : s >= 0.5 ? "HIGH" 
 export const combine = (hits: Hit[]) => Math.round((1 - hits.reduce((p, h) => p * (1 - h.weight), 1)) * 100) / 100;
 
 const rank = (hits: Hit[]) => [...hits].sort((a, b) => b.weight - a.weight);
-const OFAC = {
-  eth: "https://raw.githubusercontent.com/0xB10C/ofac-sanctioned-digital-currency-addresses/lists/sanctioned_addresses_ETH.txt",
-  xbt: "https://raw.githubusercontent.com/0xB10C/ofac-sanctioned-digital-currency-addresses/lists/sanctioned_addresses_XBT.txt",
-};
-
 export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) {
-  const lists = new Map<string, { at: number; set: Set<string> }>();
-  async function ofac(kind: "eth" | "xbt"): Promise<Set<string>> {
-    const c = lists.get(kind);
-    if (c && ctx.now() - c.at < 6 * 3600_000) return c.set;
-    const r = await ctx.fetch(OFAC[kind], { headers: { "user-agent": UA }, signal: AbortSignal.timeout(Math.max(ctx.timeoutMs, 8000)) }).catch(() => null);
-    if (!r?.ok) throw new HttpError(502, "sanctions_list_unavailable", { hint: "the OFAC address list could not be loaded, so no score is given" });
-    const set = new Set((await r.text()).split(/\s+/).map((s) => s.trim().toLowerCase()).filter((s) => s.length > 20));
-    if (set.size < 10) throw new HttpError(502, "sanctions_list_unavailable", { hint: "the OFAC address list looked empty" });
-    lists.set(kind, { at: ctx.now(), set });
-    return set;
-  }
-  async function rpc(method: string, params: unknown[]): Promise<any> {
-    const r = await ctx.fetch("https://ethereum-rpc.publicnode.com", { method: "POST", headers: { "content-type": "application/json", "user-agent": UA }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(Math.max(ctx.timeoutMs, 8000)) }).catch(() => null);
-    if (!r?.ok) throw new HttpError(502, "chain_data_unavailable", { hint: "the transaction could not be read, so no score is given" });
-    const j = (await r.json()) as { result?: unknown; error?: unknown };
-    if (j.error) throw new HttpError(502, "chain_data_unavailable");
-    return j.result;
-  }
+  const sanctions = createSanctions(ctx);
 
   function reply(subject: string, hits: Hit[], seen: string[], unscored: string[], extra: Record<string, unknown> = {}, protective: string[] = []) {
     const score = combine(hits);
@@ -225,9 +204,18 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
     };
   }
 
+  /** Nothing supports a level: risk_level and risk_score stay null, and the reply says what was checked and what would allow an assessment. */
+  function nullReply(subject: string, message: string, extra: Record<string, unknown> = {}) {
+    return {
+      risk_level: null, risk_score: null, rules_triggered: 0, signals: "none", facts_read: "none", low_risk_facts: "none", not_scored: "none", assessment: "not_possible", message,
+      method: "No rule could be applied, so no level or score is given.", scope: "A missing level is not a clean result: it means there was nothing to assess.",
+      subject_length: subject.length, ...extra, checked_at: iso(ctx.now()),
+    };
+  }
+
   async function fraud(raw: string): Promise<Record<string, unknown>> {
     const subject = raw.trim();
-    if (!subject) throw new HttpError(400, "missing_subject");
+    if (!subject) return nullReply("", "No description was given. Tell me the facts of the case, for example the amount, the payee (new or known), the country of billing and card, the device, the account age, recent failed attempts and any chargebacks, and a rule-based level can be given.");
     const { hits, seen, unscored, protective } = extractFacts(subject);
     const extra: Record<string, unknown> = {};
     // public IPs in the text are looked up on the IP feeds; a feed that failed refuses rather than scoring lower
@@ -241,63 +229,95 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
       if (r.missing.length) unscored.push(`feeds not loaded for ${ip}: ${r.missing.join(", ")}`);
     }
     extra.ips_checked = ips.length;
-    if (hits.length === 0 && seen.length + protective.length < 2) throw new HttpError(422, "insufficient_facts", { hint: "give concrete facts such as the amount, the payee, the country, the time, the device, recent attempts or the account age; with too few facts no level is given" });
+    if (hits.length === 0 && seen.length + protective.length < 2) return nullReply(subject, "Too few concrete facts to assess: no level is given, and this is not a LOW result. Add facts such as the amount, whether the payee is new or known, the billing and card countries, the device, the account age, recent failed attempts, chargebacks or how it was paid, and a rule-based score can be given.", { facts_read: seen.join("; ") || "none", low_risk_facts: protective.join("; ") || "none" });
     return reply(subject, hits, seen, unscored, extra, protective);
   }
 
   async function tx(raw: string): Promise<Record<string, unknown>> {
     const t = raw.trim();
-    if (!t) throw new HttpError(400, "missing_transaction");
+    if (!t) return nullReply("", "No transaction was given. Send a transaction hash (Ethereum-style 0x…, Bitcoin or Solana), or the wallet address you want screened, or the facts of the transaction (amount, payee, countries, device) for a rule-based score.");
     const evmHash = t.match(/\b0x[0-9a-fA-F]{64}\b/)?.[0];
-    const btcHash = !evmHash && /^[0-9a-fA-F]{64}$/.test(t) ? t : null;
-    const addr = !evmHash && !btcHash ? t.match(/^0x[0-9a-fA-F]{40}$/)?.[0] : null;
-    if (addr) {
-      const set = await ofac("eth");
-      if (set.has(addr.toLowerCase())) return reply(addr, [{ rule: "ofac-sanctioned-address", weight: 0.95, detail: "the address is on the US Treasury OFAC sanctioned list" }], ["address screened against OFAC list"], [], { chain: "ethereum", screening: "OFAC sanctioned digital currency addresses (0xB10C mirror)" });
-      throw new HttpError(422, "insufficient_facts", { ofac_listed: false, hint: "an address alone gives no transaction facts. It is not on the OFAC list, which says nothing more about it. Give a transaction hash or the transaction details" });
+    const bareHash = !evmHash ? t.match(/\b[0-9a-fA-F]{64}\b/)?.[0] : undefined;
+    const solSig = !evmHash && !bareHash ? t.match(/\b[1-9A-HJ-NP-Za-km-z]{86,90}\b/)?.[0] : undefined;
+    const addrs = findAddresses(t);
+    const facts = extractFacts(t);
+
+    // ---- a transaction hash: look it up on every supported chain at once
+    if (evmHash || bareHash || solSig) {
+      const checked: string[] = [], failed: string[] = [];
+      let found: { chain: string; hits: Hit[]; seen: string[]; extra: Record<string, unknown>; addrs: string[] } | null = null;
+      const evm = evmHash ?? (bareHash ? "0x" + bareHash : undefined);
+      const [e, btc, sol] = await Promise.all([evm ? findEvm(ctx, evm) : null, bareHash ? findBitcoin(ctx, bareHash) : null, solSig ? findSolana(ctx, solSig) : null]);
+      if (e) { checked.push(...e.notFound); failed.push(...e.failed); }
+      if (btc) (btc.failed ? failed : checked).push("Bitcoin");
+      if (sol) (sol.failed ? failed : checked).push("Solana");
+      const hits: Hit[] = [], seen: string[] = [];
+      if (e?.hit) {
+        const { tx: x, receipt: r, chain, native } = e.hit;
+        const from = String(x.from).toLowerCase(), to = x.to ? String(x.to).toLowerCase() : null;
+        const val = Number(BigInt(x.value ?? "0x0") / 10n ** 14n) / 1e4;
+        seen.push(`${chain} transaction ${(evm as string).slice(0, 10)}…`, `value ${val} ${native}`, r ? (r.status === "0x1" ? "succeeded" : "failed") : "pending");
+        const s = await sanctions.screen([from, ...(to ? [to] : [])], listsFor(["Ethereum-style"]));
+        if (s.listed.has(from)) hits.push({ rule: "ofac-sanctioned-sender", weight: 0.95, detail: `sender ${from.slice(0, 8)}… is on the OFAC SDN list` });
+        if (to && s.listed.has(to)) hits.push({ rule: "ofac-sanctioned-recipient", weight: 0.95, detail: `recipient ${to.slice(0, 8)}… is on the OFAC SDN list (this includes Tornado Cash contracts)` });
+        if (val >= 1000) hits.push({ rule: "very-large-value", weight: 0.2, detail: `${val} ${native} moved` });
+        else if (val >= 100) hits.push({ rule: "large-value", weight: 0.1, detail: `${val} ${native} moved` });
+        if (!to) hits.push({ rule: "contract-creation", weight: 0.1, detail: "the transaction deploys a contract" });
+        const input = String(x.input ?? "0x");
+        if (input.startsWith("0x095ea7b3") && /f{40,}$/i.test(input)) hits.push({ rule: "unlimited-approval", weight: 0.2, detail: "grants an unlimited token allowance" });
+        if (input.startsWith("0xa22cb465") && /0*1$/.test(input)) hits.push({ rule: "approval-for-all", weight: 0.2, detail: "approves a spender for every token of a collection" });
+        if (r && r.status === "0x0") hits.push({ rule: "failed-transaction", weight: 0.05, detail: "the transaction reverted" });
+        return reply(evm as string, hits, seen, s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { chain, screening: SDN_SOURCE, block: x.blockNumber ? parseInt(x.blockNumber, 16) : null, also_checked: e.notFound.join(", ") || "none" });
+      }
+      if (btc?.hit) {
+        const j = btc.hit as any;
+        const ins = ((j.vin ?? []) as any[]).map((x) => String(x?.prevout?.scriptpubkey_address ?? "")).filter(Boolean);
+        const outs = ((j.vout ?? []) as any[]).map((o) => String(o.scriptpubkey_address ?? "")).filter(Boolean);
+        const s = await sanctions.screen([...new Set([...ins, ...outs])], listsFor(["Bitcoin"]));
+        seen.push(`Bitcoin transaction ${bareHash!.slice(0, 10)}…`, `${ins.length} inputs, ${outs.length} outputs`, j.status?.confirmed ? "confirmed" : "unconfirmed");
+        if (ins.some((a) => s.listed.has(a))) hits.push({ rule: "ofac-sanctioned-sender", weight: 0.95, detail: "an input address is on the OFAC SDN list" });
+        if (outs.some((a) => s.listed.has(a))) hits.push({ rule: "ofac-sanctioned-recipient", weight: 0.95, detail: "an output address is on the OFAC SDN list" });
+        const btcOut = ((j.vout ?? []) as any[]).reduce((n, o) => n + (o.value ?? 0), 0) / 1e8;
+        seen.push(`${Math.round(btcOut * 1e4) / 1e4} BTC out`);
+        if (btcOut >= 100) hits.push({ rule: "large-value", weight: 0.15, detail: `${btcOut} BTC moved` });
+        if (ins.length >= 50) hits.push({ rule: "many-inputs", weight: 0.1, detail: `${ins.length} inputs (consolidation or mixing pattern)` });
+        if (outs.length >= 50) hits.push({ rule: "many-outputs", weight: 0.1, detail: `${outs.length} outputs (distribution or mixing pattern)` });
+        if (!j.status?.confirmed) hits.push({ rule: "unconfirmed", weight: 0.03, detail: "not yet confirmed" });
+        return reply(bareHash!, hits, seen, s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { chain: "Bitcoin", screening: SDN_SOURCE });
+      }
+      if (sol?.hit) {
+        const j = sol.hit as any;
+        const keys = ((j.transaction?.message?.accountKeys ?? []) as any[]).map((k) => (typeof k === "string" ? k : k.pubkey)).filter(Boolean);
+        const s = await sanctions.screen(keys, listsFor(["Solana"]));
+        seen.push(`Solana transaction ${solSig!.slice(0, 10)}…`, `${keys.length} accounts`, j.meta?.err ? "failed" : "succeeded");
+        if (keys.some((k) => s.listed.has(k))) hits.push({ rule: "ofac-sanctioned-account", weight: 0.95, detail: "an account in the transaction is on the OFAC SDN list" });
+        if (j.meta?.err) hits.push({ rule: "failed-transaction", weight: 0.05, detail: "the transaction failed" });
+        return reply(solSig!, hits, seen, s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { chain: "Solana", screening: SDN_SOURCE });
+      }
+      // nothing found anywhere: say so and give no level
+      const hash = (evmHash ?? bareHash ?? solSig) as string;
+      return nullReply(hash, `${checked.length ? `No transaction with this hash was found on ${checked.join(", ")}` : "No chain could be searched just now"}${failed.length ? `${checked.length ? ", and" : ":"} ${failed.join(", ")} did not return a result (their free public nodes may not serve this lookup), so it was not checked there` : ""}. Because nothing was found there is nothing to assess and no risk level or score is given. Usual reasons (inferred, not confirmed): the hash is from another chain or a testnet, it is very new and not yet included in a block, or it has a typo. To assess it, give the chain, or the sender and recipient addresses and the amount, and a screening against the US sanctions list and the rule score can be given.`, { chains_checked: checked.join(", ") || "none", chains_not_answering: failed.join(", ") || "none", assessment: "transaction_not_found" });
     }
-    if (evmHash) {
-      const [set, txn, rcpt] = await Promise.all([ofac("eth"), rpc("eth_getTransactionByHash", [evmHash]), rpc("eth_getTransactionReceipt", [evmHash])]);
-      if (!txn) throw new HttpError(404, "transaction_not_found", { hint: "not found on Ethereum mainnet; other chains are not checked" });
-      const hits: Hit[] = [], seen: string[] = [`Ethereum mainnet transaction ${evmHash.slice(0, 10)}…`];
-      const from = String(txn.from).toLowerCase(), to = txn.to ? String(txn.to).toLowerCase() : null;
-      if (set.has(from)) hits.push({ rule: "ofac-sanctioned-sender", weight: 0.95, detail: `sender ${from.slice(0, 8)}… is on the OFAC sanctioned list` });
-      if (to && set.has(to)) hits.push({ rule: "ofac-sanctioned-recipient", weight: 0.95, detail: `recipient ${to.slice(0, 8)}… is on the OFAC sanctioned list (this includes Tornado Cash contracts)` });
-      const eth = Number(BigInt(txn.value ?? "0x0") / 10n ** 14n) / 1e4;
-      seen.push(`value ${eth} ETH`, rcpt ? (rcpt.status === "0x1" ? "succeeded" : "failed") : "pending");
-      if (eth >= 1000) hits.push({ rule: "very-large-value", weight: 0.2, detail: `${eth} ETH moved` });
-      else if (eth >= 100) hits.push({ rule: "large-value", weight: 0.1, detail: `${eth} ETH moved` });
-      if (!to) hits.push({ rule: "contract-creation", weight: 0.1, detail: "the transaction deploys a contract" });
-      const input = String(txn.input ?? "0x");
-      if (input.startsWith("0x095ea7b3") && /f{40,}$/i.test(input)) hits.push({ rule: "unlimited-approval", weight: 0.2, detail: "grants an unlimited token allowance" });
-      if (input.startsWith("0xa22cb465") && /0*1$/.test(input)) hits.push({ rule: "approval-for-all", weight: 0.2, detail: "approves a spender for every token of a collection" });
-      if (rcpt && rcpt.status === "0x0") hits.push({ rule: "failed-transaction", weight: 0.05, detail: "the transaction reverted" });
-      return reply(evmHash, hits, seen, [], { chain: "ethereum", screening: "OFAC sanctioned digital currency addresses (0xB10C mirror)", block: txn.blockNumber ? parseInt(txn.blockNumber, 16) : null });
+
+    // ---- addresses: screened against the OFAC SDN lists for every chain
+    if (addrs.length) {
+      const s = await sanctions.screen(addrs.map((a) => a.address), listsFor(addrs.map((a) => a.kind)));
+      const listed = addrs.filter((a) => s.listed.has(a.address));
+      const clear = addrs.filter((a) => !s.listed.has(a.address));
+      const hits: Hit[] = listed.map((a) => ({ rule: "ofac-sanctioned-address", weight: 0.95, detail: `${a.address} is on the OFAC SDN list (${s.listed.get(a.address)!.join(", ")})` }));
+      hits.push(...facts.hits);
+      const extra = { chain: [...new Set(addrs.map((a) => a.kind))].join("; "), screening: SDN_SOURCE, addresses_checked: addrs.length, listed_addresses: listed.map((a) => a.address).join(", ") || "none", not_listed_addresses: clear.map((a) => a.address).join(", ") || "none", lists_loaded: s.loaded.join(", "), lists_not_loaded: s.missing.join(", ") || "none" };
+      if (listed.length) return reply(t, hits, [`${addrs.length} address(es) screened`, ...facts.seen], s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { ...extra, assessment: "prohibited" }, facts.protective);
+      if (facts.hits.length) return reply(t, hits, [`${addrs.length} address(es) screened, none listed`, ...facts.seen], [...facts.unscored, ...(s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [])], { ...extra, assessment: "rule_score" }, facts.protective);
+      const lost = s.missing.length ? ` The lists for ${s.missing.join(", ")} could not be loaded just now, so a screening against those was not done.` : "";
+      return nullReply(t, `Not listed: ${clear.map((a) => a.address).join(", ")} ${clear.length > 1 ? "do" : "does"} not appear on ${SDN_SOURCE}.${lost} Absence from a sanctions list is not proof that an address is safe: it says nothing about scams, stolen funds, mixers or a counterparty's own risk, so no risk level or score is given. For a fuller assessment add the amount, what the address is (exchange, contract, person), the chain and the reason for the payment.`, { ...extra, assessment: "not_listed" });
     }
-    if (btcHash) {
-      const [set, r] = await Promise.all([ofac("xbt"), ctx.fetch(`https://blockstream.info/api/tx/${btcHash}`, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(Math.max(ctx.timeoutMs, 8000)) }).catch(() => null)]);
-      if (r?.status === 404) throw new HttpError(404, "transaction_not_found", { hint: "not found on Bitcoin mainnet" });
-      if (!r?.ok) throw new HttpError(502, "chain_data_unavailable", { hint: "the transaction could not be read, so no score is given" });
-      const j = (await r.json()) as any;
-      const addrs = (xs: any[], k: string) => xs.map((x) => String(x?.[k]?.scriptpubkey_address ?? "").toLowerCase()).filter(Boolean);
-      const ins = addrs(j.vin ?? [], "prevout"), outs = (j.vout ?? []).map((o: any) => String(o.scriptpubkey_address ?? "").toLowerCase()).filter(Boolean);
-      const hits: Hit[] = [], seen = [`Bitcoin transaction ${btcHash.slice(0, 10)}…`, `${ins.length} inputs, ${outs.length} outputs`, j.status?.confirmed ? "confirmed" : "unconfirmed"];
-      if (ins.some((a) => set.has(a))) hits.push({ rule: "ofac-sanctioned-sender", weight: 0.95, detail: "an input address is on the OFAC sanctioned list" });
-      if (outs.some((a: string) => set.has(a))) hits.push({ rule: "ofac-sanctioned-recipient", weight: 0.95, detail: "an output address is on the OFAC sanctioned list" });
-      const btc = ((j.vout ?? []) as any[]).reduce((s, o) => s + (o.value ?? 0), 0) / 1e8;
-      seen.push(`${Math.round(btc * 1e4) / 1e4} BTC out`);
-      if (btc >= 100) hits.push({ rule: "large-value", weight: 0.15, detail: `${btc} BTC moved` });
-      if (ins.length >= 50) hits.push({ rule: "many-inputs", weight: 0.1, detail: `${ins.length} inputs (consolidation or mixing pattern)` });
-      if (outs.length >= 50) hits.push({ rule: "many-outputs", weight: 0.1, detail: `${outs.length} outputs (distribution or mixing pattern)` });
-      if (!j.status?.confirmed) hits.push({ rule: "unconfirmed", weight: 0.03, detail: "not yet confirmed" });
-      return reply(btcHash, hits, seen, [], { chain: "bitcoin", screening: "OFAC sanctioned digital currency addresses (0xB10C mirror)" });
-    }
-    // otherwise treat it as supplied details
-    const f = extractFacts(t);
-    const ips = [...new Set(t.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) ?? [])];
-    if (ips.length) return fraud(t);
-    if (f.hits.length === 0 && f.seen.length + f.protective.length < 2) throw new HttpError(422, "insufficient_facts", { hint: "give a transaction hash (Ethereum 0x… or Bitcoin) or details such as amount, payee, country, time and device" });
-    return reply(t, f.hits, f.seen, f.unscored, {}, f.protective);
+
+    // ---- plain facts
+    if (facts.hits.length === 0 && facts.seen.length + facts.protective.length < 2)
+      return nullReply(t, "This does not contain a transaction hash, a wallet address or enough facts to assess, so no risk level or score is given. Send a transaction hash (Ethereum-style 0x…, Bitcoin or Solana), the wallet address to screen against the US sanctions list, or facts such as the amount, payee, countries, device and any history.", { assessment: "insufficient_input" });
+    return reply(t, facts.hits, facts.seen, facts.unscored, {}, facts.protective);
   }
+
   return { fraud, tx };
 }

@@ -65,6 +65,10 @@ const server = createServer(async (req, res) => {
 });
 
 const port = Number(process.env.PORT ?? 8080);
+// a broken upstream connection can make the HTTP client throw outside any promise; log it and keep serving instead of exiting
+process.on("uncaughtException", (e) => console.error("uncaught", String((e as Error)?.message ?? e)));
+process.on("unhandledRejection", (e) => console.error("unhandled", String((e as Error)?.message ?? e)));
+
 server.listen(port, process.env.HOST ?? "0.0.0.0", () => console.log(`picket listening on ${port}`));
 
 // load the threat feeds before the first request needs them

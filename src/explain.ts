@@ -161,8 +161,10 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
       };
     case "/fraud-risk":
     case "/tx-risk":
+      if (b.risk_level === null) return { answer: String(b.message), confidence: 0.5, reason: `${b.method} ${b.scope}${b.screening ? ` Screening source: ${b.screening}.` : ""}` };
+      if (b.assessment === "prohibited") return { answer: `Prohibited (${b.risk_level}, score ${b.risk_score}): ${String(b.signals).split(" | ").filter((x) => x.startsWith("ofac")).map((x) => x.replace(/^ofac-sanctioned-address \(\+[\d.]+\): /, "")).join("; ")}. Do not transact; block and escalate to compliance.${b.not_listed_addresses !== "none" ? ` Not listed: ${b.not_listed_addresses} (absence from the list is not proof of safety).` : ""}`, confidence: 0.95, reason: `Screened against ${b.screening}. ${b.method}` };
       return {
-        answer: `${b.risk_level} risk (score ${b.risk_score}): ${b.rules_triggered ? `${b.rules_triggered} rule(s) fired. ${String(b.signals).split(" | ").slice(0, 5).join("; ")}.` : `no rule fired on the facts supplied.${b.low_risk_facts !== "none" ? ` Facts that point to low risk: ${b.low_risk_facts}.` : ""} This is not proof the activity is safe.`}`,
+        answer: `${b.chain ? `${b.chain} transaction found (${b.facts_read}). ` : ""}${b.risk_level} risk (score ${b.risk_score}): ${b.rules_triggered ? `${b.rules_triggered} rule(s) fired. ${String(b.signals).split(" | ").slice(0, 5).join("; ")}.` : `no rule fired on the facts supplied.${b.low_risk_facts !== "none" ? ` Facts that point to low risk: ${b.low_risk_facts}.` : ""} This is not proof the activity is safe.`}`,
         confidence: b.chain ? 0.85 : 0.6,
         reason: `${b.method} Facts read: ${b.facts_read}.${b.screening ? ` Screened against ${b.screening}.` : ""}`,
       };
