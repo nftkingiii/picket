@@ -59,3 +59,41 @@ test("signals are a list, summary is present and reasoned, risk_score stays betw
   assert.match(b.summary, /because/);
   assert.equal(b.risk_level, "CRITICAL");
 });
+
+test("vuln-triage: a score or weakness with no CVE is triaged and says so; text with nothing usable is refused", async () => {
+  const tri = async (v: string, exposure = "") => (await app()("/vuln-triage", new URLSearchParams({ cve_id: v, ...(exposure ? { exposure } : {}) })));
+  const a = await tri("CVSS 5.3");
+  assert.equal(a.status, 200);
+  const ab = a.body as any;
+  assert.equal(ab.cve_id, null);
+  assert.equal(ab.cvss_base_score, 5.3);
+  assert.equal(ab.in_cisa_kev, null);
+  assert.equal(ab.epss_probability, null);
+  assert.equal(ab.priority, "P3");
+  assert.match(ab.answer, /No CVE was named/);
+  const b = (await tri("cvss 8.8, remote code execution", "internet-facing")).body as any;
+  assert.equal(b.priority, "P1");
+  assert.equal(b.weakness, "remote code execution");
+  assert.equal(b.exposure, "internet-facing");
+  assert.match(b.answer, /within 72 hours/);
+  assert.equal((await tri("hello there")).status, 400);
+});
+
+test("vuln-triage: a list of three is fetched together, ranked, with a first fix, reasons and a deadline each", async () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const item = (id: string, s: number) => ({ vulnerabilities: [{ cve: { id, published: "2024-01-01T00:00:00Z", descriptions: [{ lang: "en", value: "x" }], metrics: { cvssMetricV31: [{ type: "Primary", cvssData: { version: "3.1", baseScore: s, baseSeverity: s >= 9 ? "CRITICAL" : "HIGH", vectorString: "v" } }] } } }] });
+  const ctx: Ctx = { now: () => NOW, timeoutMs: 3000, fetch: async (url) => {
+    const m = url.match(/cveId=(CVE-\d+-\d+)/);
+    if (m) { await sleep(400); return new Response(JSON.stringify(item(m[1]!, m[1] === "CVE-2020-5902" ? 9.8 : 7.5))); }
+    if (/api\.first\.org/.test(url)) return new Response(JSON.stringify({ data: [{ cve: "CVE-2020-5902", epss: "0.97", percentile: "1" }, { cve: "CVE-2024-1086", epss: "0.6", percentile: "0.98" }, { cve: "CVE-2024-8956", epss: "0.02", percentile: "0.8" }] }));
+    if (/known_exploited/.test(url)) return new Response(JSON.stringify({ vulnerabilities: [{ cveID: "CVE-2020-5902", dateAdded: "2021-11-03", knownRansomwareCampaignUse: "Unknown" }] }));
+    throw new Error("offline " + url);
+  } };
+  const t0 = Date.now();
+  const r = (await createApp(ctx)("/vuln-triage", new URLSearchParams({ cve_ids: "CVE-2024-8956, CVE-2024-1086, CVE-2020-5902" }))).body as any;
+  assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+  assert.match(r.ranking, /^#1 CVE-2020-5902/);
+  assert.match(r.answer, /Fix first: CVE-2020-5902/);
+  assert.match(r.answer, /Deadlines: #1 CVE-2020-5902 within 24 hours/);
+  assert.match(r.deadlines, /#3 CVE-2024-8956/);
+});

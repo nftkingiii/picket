@@ -117,9 +117,14 @@ export function explain(path: string, b: B): { answer: string; confidence: numbe
       return out;
     }
     case "/vuln-triage":
+      if (b.cve_named === false) return {
+        answer: `No CVE was named, so this is a triage from what you gave, not about a known vulnerability: ${b.cvss_base_score === null ? "no score" : `CVSS ${b.cvss_base_score}`}${b.weakness ? `, weakness type ${b.weakness}` : ""}, exposure ${b.exposure}. Priority ${b.priority}: patch or mitigate ${b.deadline}. Nothing was looked up: whether it is exploited in the wild, its exploitation probability and the affected products are unknown until you give the CVE ID.${b.priority === "P1" || b.priority === "P2" ? " Until patched, restrict network access to the service and watch its logs." : ""}`,
+        confidence: 0.45,
+        reason: "Rules on the stated score, the weakness type and the exposure only; no NVD, EPSS or CISA KEV lookup, because no CVE ID was given. P1 needs a score of about 9 or a high score with a code-execution or authentication-bypass flaw on an internet-facing system.",
+      };
       return {
         answer: b.count > 1
-          ? `Ranked ${b.count} CVEs for patching (exposure ${b.exposure}): ${b.ranking}.`
+          ? `Ranked ${b.count} CVEs for patching (exposure ${b.exposure}): ${b.ranking}. Fix first: ${b.fix_first}. Why, in order: ${b.reasons}. Deadlines: ${b.deadlines}.`
           : `${b.cve_id} is ${b.priority}: ${b.cvss_base_score === null ? "NVD has no CVSS v3 score for it" : `CVSS ${b.cvss_version} base score ${b.cvss_base_score} (${b.cvss_severity})`}, EPSS ${b.epss_probability === null ? "unavailable" : (b.epss_probability * 100).toFixed(1) + "% chance of exploitation in 30 days"}, ${b.in_cisa_kev === null ? "KEV status unavailable" : b.in_cisa_kev ? "in the CISA Known Exploited Vulnerabilities catalogue" : "not in the CISA KEV catalogue"}.`,
         confidence: b.cvss_base_score === null || !b.epss_available || !b.kev_available ? 0.6 : 0.93,
         reason: `${b.cvss_basis}; EPSS from FIRST; KEV from CISA. Priority: P1 if KEV, EPSS 50%+, or CVSS 9+ on an internet-facing system; P2 if CVSS 7+ or EPSS 10%+; then P3 and P4. Unscored: ${b.unscored}.`,
