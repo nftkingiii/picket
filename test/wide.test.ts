@@ -113,11 +113,15 @@ test("security review: a vulnerable dependency is counted once per advisory and 
   assert.equal(((await get(app, "/security-review", "target=" + encodeURIComponent(pkg))).body as any).dependencies_checked, 1);
 });
 
-test("security review: a dependency without a version is refused", async () => {
-  const app = mk(osv({}));
+test("security review: a package without a version is answered from its advisories, never graded on a guess", async () => {
+  const app = mk(osv({ lodash: ["GHSA-aaaa"] }));
   const r = await get(app, "/security-review", "target=lodash");
-  assert.equal(r.status, 400);
-  assert.equal((r.body as any).error, "version_required");
+  assert.equal(r.status, 200);
+  const b = r.body as any;
+  assert.equal(b.input_kind, "package");
+  assert.equal(b.verdict, "Needs changes");
+  assert.ok(b.advisories_without_version >= 1);
+  assert.match(b.answer, /version not given/);
 });
 
 test("security review: secrets are found with line numbers and never repeated in full; placeholders and comments are not flagged", async () => {
@@ -144,9 +148,9 @@ test("security review: instructions inside the text are data and change nothing;
   assert.match(r.findings, /line 2/);
 });
 
-test("security review: a site URL is refused, a longer paste is allowed, an oversized one is refused", async () => {
+test("security review: a private site is refused, a longer paste is allowed, an oversized one is refused", async () => {
   const app = mk([]);
-  assert.equal((await get(app, "/security-review", "target=https://example.com")).status, 400);
+  assert.equal((await get(app, "/security-review", "target=http://127.0.0.1/")).status, 400);
   assert.equal((await get(app, "/security-review", "target=" + "x = 1\n".repeat(1000))).status, 200);
   assert.equal((await get(app, "/security-review", "target=" + "a".repeat(30000))).status, 400);
   assert.equal((await get(app, "/malware", "indicator=" + "a".repeat(600))).status, 400);
@@ -180,13 +184,20 @@ test("contract audit: verified source gets patterns with file and line, stated a
 test("contract audit: unverified, unavailable and malformed inputs are refusals and never look clean", async () => {
   const unv = mk([[/sourcify/, () => json({ match: null }, 404)]]);
   const a = await get(unv, "/contract-audit", "address=0xdAC17F958D2ee523a2206206994597C13D831ec7");
-  assert.equal(a.status, 404);
-  assert.equal((a.body as any).error, "contract_not_verified");
+  assert.equal(a.status, 200);
+  assert.equal((a.body as any).audited, false);
+  assert.equal((a.body as any).verdict, null);
+  assert.match((a.body as any).answer, /NOT audited/);
   assert.equal((await get(mk([[/sourcify/, () => new Response("x", { status: 500 })]]), "/contract-audit", "address=0xdAC17F958D2ee523a2206206994597C13D831ec7")).status, 502);
-  const app = mk([]);
-  assert.equal((await get(app, "/contract-audit", "address=nope")).status, 400);
-  assert.equal((await get(app, "/contract-audit", "address=0xdAC17F958D2ee523a2206206994597C13D831ec7&chain=moonbase")).status, 400);
-  assert.equal((await get(app, "/contract-audit", "")).status, 400);
+  const app = mk([[/sourcify/, () => json({ match: null }, 404)]]);
+  const nope = await get(app, "/contract-audit", "address=nope");
+  assert.equal(nope.status, 200);
+  assert.equal((nope.body as any).verdict, null);
+  assert.match((nope.body as any).answer, /No contract address/);
+  const moon = await get(app, "/contract-audit", "address=0xdAC17F958D2ee523a2206206994597C13D831ec7&chain=moonbase");
+  assert.equal(moon.status, 200);
+  assert.match((moon.body as any).answer, /not supported here/);
+  assert.equal((await get(app, "/contract-audit", "")).status, 200);
   const pasted = (await get(app, "/contract-audit", "source=" + encodeURIComponent("pragma solidity ^0.8.20; contract A { function f() external { } }"))).body as any;
   assert.equal(pasted.verdict, "No known patterns matched");
   assert.match(pasted.answer, /does not mean the contract is safe/);
@@ -212,8 +223,11 @@ test("risk: facts are read and each rule is named; the score combines the weight
 
 test("risk: too few facts is refused, a non-USD amount is not scored, and a blocklisted IP adds a named rule", async () => {
   const app = mk([]);
-  assert.equal((await get(app, "/fraud-risk", "subject=hello")).status, 422);
-  assert.equal((await get(app, "/fraud-risk", "")).status, 400);
+  const few = (await get(app, "/fraud-risk", "subject=hello")).body as any;
+  assert.equal(few.risk_level, null);
+  assert.equal(few.risk_score, null);
+  assert.match(few.answer, /Too few concrete facts/);
+  assert.equal(((await get(app, "/fraud-risk", "")).body as any).risk_level, null);
   const n = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("transfer of NGN 5,000,000 to a new payee"))).body as any;
   assert.match(n.not_scored, /NGN/);
   assert.ok(!/large-amount/.test(n.signals));
@@ -229,7 +243,7 @@ test("risk: a missing IP feed refuses instead of scoring lower", async () => {
 
 const HASH = "0x" + "ab".repeat(32);
 const SANCT = "0x" + "11".repeat(20);
-const ofacList: Route = [/ofac-sanctioned-digital-currency-addresses.*ETH/, () => text([SANCT, ...Array.from({ length: 12 }, (_, i) => "0x" + String(i).padStart(2, "0").repeat(20))].join("\n"))];
+const ofacList: Route = [/ofac-sanctioned-digital-currency-addresses.*_(?:ETH|USDT|USDC|ARB|BSC|ETC)\.txt/, () => text([SANCT, ...Array.from({ length: 12 }, (_, i) => "0x" + String(i).padStart(2, "0").repeat(20))].join("\n"))];
 const rpcRoute = (tx: any, rcpt: any): Route => [/ethereum-rpc\.publicnode/, (_u, init) => json({ jsonrpc: "2.0", id: 1, result: JSON.parse(String(init?.body)).method === "eth_getTransactionByHash" ? tx : rcpt })];
 test("tx risk: a transfer to a sanctioned address is CRITICAL, a plain one is LOW with the rules named, a missing list or node is a refusal", async () => {
   const bad = mk([ofacList, rpcRoute({ from: "0x" + "22".repeat(20), to: SANCT, value: "0x0", input: "0x", blockNumber: "0x10" }, { status: "0x1" })]);
@@ -241,16 +255,28 @@ test("tx risk: a transfer to a sanctioned address is CRITICAL, a plain one is LO
   assert.equal(o.risk_level, "LOW");
   assert.match(o.facts_read, /value 1 ETH/);
   const noList = mk([[/ofac-sanctioned/, () => new Response("x", { status: 500 })], rpcRoute({ from: "0x1", to: "0x2", value: "0x0", input: "0x" }, { status: "0x1" })]);
-  assert.equal((await get(noList, "/tx-risk", "transaction=" + HASH)).status, 502);
-  const noNode = mk([ofacList, [/ethereum-rpc/, () => new Response("x", { status: 500 })]]);
-  assert.equal((await get(noNode, "/tx-risk", "transaction=" + HASH)).status, 502);
+  const nl = await get(noList, "/tx-risk", "transaction=" + HASH);
+  assert.equal(nl.status, 200);
+  assert.equal((nl.body as any).risk_level, null);
+  assert.match((nl.body as any).answer, /screening could not be completed/);
+  const noNode = mk([ofacList, [/rpc\.publicnode/, () => new Response("x", { status: 500 })], [/blockstream/, () => new Response("x", { status: 500 })]]);
+  const nn = await get(noNode, "/tx-risk", "transaction=" + HASH);
+  assert.equal(nn.status, 200);
+  assert.equal((nn.body as any).risk_level, null);
+  assert.match((nn.body as any).answer, /No chain could be searched|did not return a result/);
   const missing = mk([ofacList, rpcRoute(null, null)]);
-  assert.equal((await get(missing, "/tx-risk", "transaction=" + HASH)).status, 404);
+  const ms = await get(missing, "/tx-risk", "transaction=" + HASH);
+  assert.equal(ms.status, 200);
+  assert.equal((ms.body as any).risk_level, null);
+  assert.match((ms.body as any).answer, /No transaction with this hash was found/);
   const unl = mk([ofacList, rpcRoute({ from: "0x" + "22".repeat(20), to: "0x" + "33".repeat(20), value: "0x0", input: "0x095ea7b3" + "0".repeat(24) + "44".repeat(20) + "f".repeat(64), blockNumber: "0x10" }, { status: "0x1" })]);
   assert.match(((await get(unl, "/tx-risk", "transaction=" + HASH)).body as any).signals, /unlimited-approval/);
   const addr = await get(mk([ofacList]), "/tx-risk", "transaction=" + "0x" + "99".repeat(20));
-  assert.equal(addr.status, 422);
-  assert.equal((await get(mk([ofacList]), "/tx-risk", "transaction=" + SANCT)).status, 200);
+  assert.equal(addr.status, 200);
+  assert.equal((addr.body as any).risk_level, null);
+  assert.match((addr.body as any).answer, /not proof that an address is safe/);
+  const sanc = (await get(mk([ofacList]), "/tx-risk", "transaction=" + SANCT)).body as any;
+  assert.equal(sanc.risk_level, "CRITICAL");
 });
 
 // ---------- secrets never appear in full, whichever rule quotes the line
@@ -344,7 +370,7 @@ test("fraud: 24 descriptions give the right level, the right rules, and calm fac
   const low = (await get(app, "/fraud-risk", "subject=" + encodeURIComponent("Customer for 6 years, usual device, home address, $20 order"))).body as any;
   assert.match(low.answer, /Facts that point to low risk: .*usual device/);
   assert.match(low.answer, /not proof/);
-  assert.equal((await get(app, "/fraud-risk", "subject=hello%20there")).status, 422);
+  assert.equal(((await get(app, "/fraud-risk", "subject=hello%20there")).body as any).risk_level, null);
 });
 
 // ---------- OSV retry
@@ -374,8 +400,9 @@ test("security review: every pinned package on a line is checked, and one that w
     assert.equal(r.body.verdict, "Insecure", t);
   }
   const prose = await ask("Is Django version 2.2 safe?");
-  assert.equal(prose.status, 400);
-  assert.equal(prose.body.error, "version_required");
+  assert.equal(prose.status, 200);
+  assert.equal(prose.body.dependencies_checked, 1);
+  assert.equal(prose.body.verdict, "Insecure");
   const mixed = await ask("express@4.18.2\nflask");
   assert.equal(mixed.body.verdict, "Needs changes");
   assert.match(mixed.body.answer, /Not checked.*flask/);
@@ -435,7 +462,7 @@ test("grades: every route returns only the values the intent definitions allow",
   const reviews = ["lodash@4.17.15", "express@4.18.2", "lodash 4.17.15\nleftpad", "const a = 1;", "eval(x); password = 'abcdef123456'", "express@4.18.2\nlodash", "django==2.2 and flask", "{\"dependencies\":{\"express\":\"4.18.2\",\"left-pad\":\"*\"}}", "x = 1\ny = 2", "AKIAIOSFODNN7EXAMPLE"];
   for (const t of reviews) {
     const r = await get(app, "/security-review", "target=" + encodeURIComponent(t));
-    if (r.status === 200) assert.ok(VERDICT.has((r.body as any).verdict), `${t} -> ${(r.body as any).verdict}`);
+    if (r.status === 200) assert.ok(VERDICT.has((r.body as any).verdict) || (r.body as any).verdict === null, `${t} -> ${(r.body as any).verdict}`);
   }
   const unver = (await get(app, "/security-review", "target=" + encodeURIComponent("express@4.18.2\nlodash"))).body as any;
   assert.equal(unver.verdict, "Needs changes");
@@ -444,7 +471,7 @@ test("grades: every route returns only the values the intent definitions allow",
   const facts = ["", "Customer for 6 years, usual device, $20", "$4800 card not present 2 chargebacks", "Urgent wire $20,000 to a new payee, CVV failed, 8 transfers in 5 minutes, VPN", "no VPN", "new account 1 minute ago disposable email VPN CVV failed 9 orders in 5 minutes gift cards AnyDesk"];
   for (const f of facts) for (const [path, key] of [["/fraud-risk", "subject"], ["/tx-risk", "transaction"]] as const) {
     const r = await get(app, path, `${key}=` + encodeURIComponent(f));
-    if (r.status === 200) assert.ok(LEVEL.has((r.body as any).risk_level), `${path} ${f}`);
+    if (r.status === 200) assert.ok(LEVEL.has((r.body as any).risk_level) || ((r.body as any).risk_level === null && (r.body as any).risk_score === null), `${path} ${f}`);
   }
   assert.equal(((await get(mk([ofacList, rpcRoute({ from: "0x" + "22".repeat(20), to: SANCT, value: "0x0", input: "0x", blockNumber: "0x10" }, { status: "0x1" })]), "/tx-risk", "transaction=" + HASH)).body as any).risk_level, "CRITICAL");
   for (const u of ["example.com", "http://phish.example/x", "8.8.8.8"]) {

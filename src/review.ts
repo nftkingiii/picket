@@ -1,6 +1,6 @@
 import { HttpError, iso, type Ctx } from "./core.ts";
 import { createContract, chainId } from "./contract.ts";
-import { guardedRequest } from "./guard.ts";
+import { checkTarget, guardedRequest } from "./guard.ts";
 import { ECO, createSecurityReview, parseDeps, redactSecrets, type Sev } from "./secreview.ts";
 import { GOOD, proseScan, type ProseFinding } from "./reviewdeep.ts";
 import { EVM_CHAINS } from "./txrisk.ts";
@@ -9,7 +9,7 @@ const FILE_EXT = new Set(["json", "txt", "py", "js", "ts", "md", "yml", "yaml", 
 const CODE_SIGNAL = /\b(?:def|function|class|import|from\s+\w+\s+import|const|let|var|return|public|private|static|void|func|fn|package|using|namespace|require|module\.exports|SELECT|INSERT|UPDATE|DELETE|pragma\s+solidity|#include)\b[^\n]*[({:;=]|[\w)\]]\s*\([^()\n]*\)\s*[{;:]?\s*$|=>|<\?php|^\s*[\w.]+\s*=\s*[\w"'`({\[]|\$_(?:GET|POST)|\{\s*\n|^\s{2,}\S/m;
 const SQLISH = /\b(?:SELECT\b[^\n]*\bFROM|INSERT\s+INTO|UPDATE\b[^\n]*\bSET|DELETE\s+FROM)\b/i;
 const METHOD_CALL = /[\w\])]\s*\.\s*[A-Za-z_]\w*\s*\([^\n]*\)|\b(?:if|for|while|elif|else|try|catch|switch)\s*\(|\b\w+\s*=\s*[\w"'`({\[][^\n]*[;)]\s*$|["'`]\s*[+%]\s*\w/m;
-const looksLikeCode = (t: string) => (CODE_SIGNAL.test(t) && (/\n/.test(t) || /[;{}]|=>|\w\(.*\)/.test(t))) || (SQLISH.test(t) && /["'`]\s*[+%]|\$\{|\{\w+\}|%s|=\s*["']/.test(t)) || METHOD_CALL.test(t);
+const looksLikeCode = (t: string) => (CODE_SIGNAL.test(t) && (/\n/.test(t) || /[;{}]|=>|\w\(.*\)/.test(t))) || (SQLISH.test(t) && /["'`]\s*[+%]|\$\{|\{\w+\}|%s|=\s*["']/.test(t)) || METHOD_CALL.test(t) || /\w\s*\([^)\n]*\)\s*;/.test(t);
 
 const STOPWORDS = new Set("is are the a an of for review security secure safe check audit package library module dependency dependencies npm pip pypi install using use version versions latest any known vulnerabilities vulnerability cve cves about in on my our this that it does has have what whats there please can you tell me how be to and with risk risks issues problems problem vulnerable exploit exploits advisories advisory should i we is to need which what when where who why would could will current newer older recent many much some all every each other affected fixed fix patch patched update updated upgrade needs used uses running run project app application code of do did at from by or if so as any also just really very".split(" "));
 /** Words that look like package names when a short question is about a library, e.g. "Is lodash secure?" */
@@ -152,8 +152,12 @@ export function createReview(ctx: Ctx) {
     const addr = t.match(/\b0x[0-9a-fA-F]{40}\b/)?.[0];
     if (addr && oneLine && !looksLikeCode(t)) return contractReview(addr, (t.match(CHAIN_WORD)?.[1] ?? "").toLowerCase().replace(/^mainnet$/, "ethereum"), "");
 
+    // an address literal or localhost as a site: private ones are refused, never contacted
+    const lit = oneLine && t.match(/^\s*(?:https?:\/\/)?(\[[0-9a-f:]+\]|\d{1,3}(?:\.\d{1,3}){3}|localhost|[\w.-]+\.(?:local|internal|localhost))(?::\d+)?(?:\/\S*)?\s*$/i);
+    if (lit) { checkTarget(new URL(`https://${lit[1]}/`)); return site(lit[1]!.replace(/^\[|\]$/g, "")); }
+
     // a website: a URL or a bare host name, in a short line that is not code
-    const urlM = oneLine && !looksLikeCode(t) ? t.match(/\b(?:https?:\/\/)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})(?::\d+)?(?:\/\S*)?/i) : null;
+    const urlM = oneLine && !looksLikeCode(t) && (/^\s*https?:\/\/\S+\s*$/i.test(t) || !/[=();'"`{}<>]/.test(t)) ? t.match(/\b(?:https?:\/\/)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})(?::\d+)?(?:\/\S*)?/i) : null;
     if (urlM && !FILE_EXT.has(urlM[1]!.split(".").pop()!.toLowerCase()) && (/^\s*https?:\/\//i.test(t) || t.split(/\s+/).length <= 8)) return site(urlM[1]!.toLowerCase());
 
     const isCode = looksLikeCode(t);
@@ -175,8 +179,9 @@ export function createReview(ctx: Ctx) {
           const alias = MAVEN[m[1]!.toLowerCase()];
           const list = alias ? ["Maven"] : hinted ? [hinted] : ALL;
           const adv = await core.advisories(alias ?? m[1]!, list);
-          const eco = adv.filter((a) => a.count > 0).map((a) => a.ecosystem);
-          for (const e of eco.length ? eco : [list[0]!]) lines.push(`${e}: ${alias ?? m[1]}@${m[2]}`);
+          const best = [...adv].filter((a) => a.count > 0).sort((a, b) => b.count - a.count)[0];
+          const eco = best?.ecosystem ?? list[0]!;
+          lines.push(`${eco}: ${alias ?? (["npm", "PyPI", "crates.io"].includes(eco) ? m[1]!.toLowerCase() : m[1])}@${m[2]}`);
         }
         source = lines.join("\n"); named = true;
       }
@@ -225,7 +230,7 @@ export function createReview(ctx: Ctx) {
         pkg && !bare.length && res.issues !== "none" ? `Advisories include ${String(res.issues).split(", ").filter((x) => !x.startsWith("CWE-")).slice(0, 6).join(", ")}; upgrade to a release that no longer appears in them.` : "",
       ].filter(Boolean).join(" ") + kindNote;
     } else if (res.dependencies_not_checked !== "none" || res.package_lookup_failed !== "none") {
-      res.headline = `Needs changes: ${res.dependencies_not_checked !== "none" ? `no exact version was given for ${res.dependencies_not_checked}, so they were not checked. ` : ""}${res.package_lookup_failed !== "none" ? `The advisory lookup for ${res.package_lookup_failed} did not answer. ` : ""}Write each dependency with its exact version (lodash@4.17.15, django==2.2) for a verdict.`;
+      res.headline = `Needs changes: the review is incomplete. ${res.dependencies_not_checked !== "none" ? `Not checked (no exact version given): ${res.dependencies_not_checked}. ` : ""}${res.package_advisories !== "none" ? `Advisory lookup without a version: ${res.package_advisories} ` : ""}${res.package_lookup_failed !== "none" ? `The advisory lookup for ${res.package_lookup_failed} did not answer. ` : ""}Write each dependency with its exact version (lodash@4.17.15, django==2.2) for a verdict.`;
     } else if (bare.length) {
       res.headline = `Secure (low confidence): ${res.package_advisories}. No advisory on record for any version; this also happens when the name is not a package in those ecosystems.`;
     } else {

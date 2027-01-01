@@ -2,6 +2,7 @@
 type B = Record<string, any>;
 
 export function explain(path: string, b: B): { answer: string; confidence: number; reason: string } {
+  if (b.no_input || b.audited === false) return { answer: String(b.message), confidence: 0.3, reason: String(b.scope ?? "Nothing was checked, so no grade is given; that is not a clean result.") };
   switch (path) {
     case "/malware": {
       const n = b.sources_count as number;

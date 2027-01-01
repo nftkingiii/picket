@@ -173,7 +173,10 @@ test("api-health: 2xx with valid JSON is healthy; invalid JSON, a failing status
   assert.equal(boom.healthy, false);
   assert.equal(boom.is_up, false);
   assert.equal((await get("arr.example.com")).healthy, true);
-  assert.equal((await app("/api-health", q(""))).body.error, "missing_url");
+  const nothing = await app("/api-health", q(""));
+  assert.equal(nothing.status, 200);
+  assert.equal(nothing.body.health_verdict, null);
+  assert.match(String(nothing.body.answer), /No API address/);
 });
 
 // ---- vulnerability triage
@@ -258,8 +261,16 @@ test("threat-ip: private and IPv6 addresses get an honest 200; garbage is a 400;
   const v6 = await app("/threat-ip", q("ip=2606:4700:4700::1111"));
   assert.equal(v6.body.reputation, "not_checked");
   assert.match(String(v6.body.answer), /not proof it is safe/);
-  assert.equal((await app("/threat-ip", q("ip=999.1.1.1"))).body.error, "invalid_ip");
-  assert.equal((await app("/threat-ip", q(""))).body.error, "missing_ip");
+  const bad = await app("/threat-ip", q("ip=999.1.1.1"));
+  assert.equal(bad.status, 200);
+  assert.equal(bad.body.reputation, null);
+  assert.match(String(bad.body.answer), /not a valid IP/);
+  const none = await app("/threat-ip", q(""));
+  assert.equal(none.status, 200);
+  assert.equal(none.body.reputation, null);
+  assert.match(String(none.body.answer), /No IP address was found/);
+  const sentence = await app("/threat-ip", q("ip=" + encodeURIComponent("Is 10.1.2.3 a risky address?")));
+  assert.equal(sentence.body.reputation, "not_public");
   const down = createApp({ now: () => NOW, timeoutMs: 1000, fetch: async () => { throw new Error("offline"); } });
   assert.equal((await down("/threat-ip", q("ip=5.5.5.50"))).status, 502);
 });

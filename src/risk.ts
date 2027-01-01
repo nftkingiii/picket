@@ -192,8 +192,10 @@ const rank = (hits: Hit[]) => [...hits].sort((a, b) => b.weight - a.weight);
 export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) {
   const sanctions = createSanctions(ctx);
 
-  function reply(subject: string, hits: Hit[], seen: string[], unscored: string[], extra: Record<string, unknown> = {}, protective: string[] = []) {
+  function reply(subject: string, hits: Hit[], seen: string[], unscored: string[], extra: Record<string, unknown> = {}, protective: string[] = [], screeningGap = false) {
     const score = combine(hits);
+    // a sanctions list that did not load must never make a result look safer: without a hit the level is withheld
+    if (screeningGap && level(score) === "LOW") return nullReply(subject, `The sanctions screening could not be completed (${unscored.find((x) => x.startsWith("sanctions lists not loaded")) ?? "a list did not load"}), so no level is given: a LOW here would look like a clean screening. Facts read: ${seen.join("; ") || "none"}. Try again shortly.`, { ...extra, facts_read: seen.join("; ") || "none", assessment: "screening_incomplete" });
     const r = rank(hits);
     return {
       risk_level: level(score), risk_score: score, rules_triggered: hits.length, signals: r.map((h) => `${h.rule} (+${h.weight}): ${h.detail}`).join(" | ") || "none",
@@ -267,7 +269,7 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
         if (input.startsWith("0x095ea7b3") && /f{40,}$/i.test(input)) hits.push({ rule: "unlimited-approval", weight: 0.2, detail: "grants an unlimited token allowance" });
         if (input.startsWith("0xa22cb465") && /0*1$/.test(input)) hits.push({ rule: "approval-for-all", weight: 0.2, detail: "approves a spender for every token of a collection" });
         if (r && r.status === "0x0") hits.push({ rule: "failed-transaction", weight: 0.05, detail: "the transaction reverted" });
-        return reply(evm as string, hits, seen, s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { chain, screening: SDN_SOURCE, block: x.blockNumber ? parseInt(x.blockNumber, 16) : null, also_checked: e.notFound.join(", ") || "none" });
+        return reply(evm as string, hits, seen, s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { chain, screening: SDN_SOURCE, block: x.blockNumber ? parseInt(x.blockNumber, 16) : null, also_checked: e.notFound.join(", ") || "none" }, [], s.missing.length > 0);
       }
       if (btc?.hit) {
         const j = btc.hit as any;
@@ -283,7 +285,7 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
         if (ins.length >= 50) hits.push({ rule: "many-inputs", weight: 0.1, detail: `${ins.length} inputs (consolidation or mixing pattern)` });
         if (outs.length >= 50) hits.push({ rule: "many-outputs", weight: 0.1, detail: `${outs.length} outputs (distribution or mixing pattern)` });
         if (!j.status?.confirmed) hits.push({ rule: "unconfirmed", weight: 0.03, detail: "not yet confirmed" });
-        return reply(bareHash!, hits, seen, s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { chain: "Bitcoin", screening: SDN_SOURCE });
+        return reply(bareHash!, hits, seen, s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { chain: "Bitcoin", screening: SDN_SOURCE }, [], s.missing.length > 0);
       }
       if (sol?.hit) {
         const j = sol.hit as any;
@@ -292,7 +294,7 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
         seen.push(`Solana transaction ${solSig!.slice(0, 10)}…`, `${keys.length} accounts`, j.meta?.err ? "failed" : "succeeded");
         if (keys.some((k) => s.listed.has(k))) hits.push({ rule: "ofac-sanctioned-account", weight: 0.95, detail: "an account in the transaction is on the OFAC SDN list" });
         if (j.meta?.err) hits.push({ rule: "failed-transaction", weight: 0.05, detail: "the transaction failed" });
-        return reply(solSig!, hits, seen, s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { chain: "Solana", screening: SDN_SOURCE });
+        return reply(solSig!, hits, seen, s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { chain: "Solana", screening: SDN_SOURCE }, [], s.missing.length > 0);
       }
       // nothing found anywhere: say so and give no level
       const hash = (evmHash ?? bareHash ?? solSig) as string;
@@ -308,7 +310,7 @@ export function createRisk(ctx: Ctx, ipFeeds: ReturnType<typeof createIpFeeds>) 
       hits.push(...facts.hits);
       const extra = { chain: [...new Set(addrs.map((a) => a.kind))].join("; "), screening: SDN_SOURCE, addresses_checked: addrs.length, listed_addresses: listed.map((a) => a.address).join(", ") || "none", not_listed_addresses: clear.map((a) => a.address).join(", ") || "none", lists_loaded: s.loaded.join(", "), lists_not_loaded: s.missing.join(", ") || "none" };
       if (listed.length) return reply(t, hits, [`${addrs.length} address(es) screened`, ...facts.seen], s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [], { ...extra, assessment: "prohibited" }, facts.protective);
-      if (facts.hits.length) return reply(t, hits, [`${addrs.length} address(es) screened, none listed`, ...facts.seen], [...facts.unscored, ...(s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [])], { ...extra, assessment: "rule_score" }, facts.protective);
+      if (facts.hits.length) return reply(t, hits, [`${addrs.length} address(es) screened, none listed`, ...facts.seen], [...facts.unscored, ...(s.missing.length ? [`sanctions lists not loaded: ${s.missing.join(", ")}`] : [])], { ...extra, assessment: "rule_score" }, facts.protective, s.missing.length > 0);
       const lost = s.missing.length ? ` The lists for ${s.missing.join(", ")} could not be loaded just now, so a screening against those was not done.` : "";
       return nullReply(t, `Not listed: ${clear.map((a) => a.address).join(", ")} ${clear.length > 1 ? "do" : "does"} not appear on ${SDN_SOURCE}.${lost} Absence from a sanctions list is not proof that an address is safe: it says nothing about scams, stolen funds, mixers or a counterparty's own risk, so no risk level or score is given. For a fuller assessment add the amount, what the address is (exchange, contract, person), the chain and the reason for the payment.`, { ...extra, assessment: "not_listed" });
     }

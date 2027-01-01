@@ -13,7 +13,7 @@ import { createIpFeeds, createKev, createThreat } from "./threat.ts";
 import { createUrl } from "./url.ts";
 import { createPayment } from "./payment.ts";
 import { createReview } from "./review.ts";
-import { createContract } from "./contract.ts";
+import { createContractRoute, ipFromText, noInput, orNoInput } from "./friendly.ts";
 import { createRisk } from "./risk.ts";
 
 export const defaultCtx = (): Ctx => ({
@@ -56,7 +56,7 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
   const threat = createThreat(ctx, { ipFeeds, kev, hash, urlSafe: url.safe });
   const payment = createPayment(ctx);
   const review = createReview(ctx);
-  const contract = createContract(ctx);
+  const contract = createContractRoute(ctx);
   const risk = createRisk(ctx, ipFeeds);
   const p = (q: URLSearchParams, ...ks: string[]): string => ks.map((k) => q.get(k)).find((v) => v) ?? "";
 
@@ -68,10 +68,16 @@ export function createApp(ctx: Ctx = defaultCtx(), feeds = createFeeds(ctx), dep
     "/ip-geolocation": (q) => geo(p(q, "ip")),
     "/dns": (q) => dns(p(q, "name", "domain", "host"), p(q, "record_type", "type")),
     "/ssl": (q) => ssl(p(q, "host", "domain", "url")),
-    "/threat-ip": (q) => ipRep(p(q, "ip", "indicator")),
+    "/threat-ip": async (q) => {
+      const found = await ipFromText(ctx, p(q, "ip", "indicator", "address", "host", "target", "question", "query"));
+      const none = { reputation: null, malicious: null, risk_score: null, ip: null };
+      if (!found) return noInput(ctx, "No IP address was found in the question, so no reputation can be given. Send an IPv4 or IPv6 address (a host name is resolved to its address first). Private and reserved addresses are never looked up.", none);
+      try { return { ...(await ipRep(found.ip)), ...(found.from ? { resolved_from: found.from } : {}) }; }
+      catch (e) { if (e instanceof HttpError && (e.code === "invalid_ip" || e.code === "missing_ip")) return noInput(ctx, `"${found.ip}" is not a valid IP address, so no reputation can be given. Send a valid IPv4 (four numbers from 0 to 255) or IPv6 address.`, none); throw e; }
+    },
     "/vuln-triage": (q) => vuln(p(q, "cve_ids", "cve_id", "cve"), p(q, "exposure")),
-    "/uptime": (q) => live.uptime(findUrl(p(q, "url", "host", "domain", "target", "service", "question", "query"))),
-    "/api-health": (q) => live.apiHealth(findUrl(p(q, "url", "endpoint", "api", "target", "host", "domain", "service", "question", "query"))),
+    "/uptime": (q) => orNoInput(ctx, ["missing_url", "invalid_url", "invalid_host"], "No web address or host name was found in the question, so nothing was checked. Send a URL or host name such as example.com. Private and internal hosts are never contacted.", { health_verdict: null, status: null }, () => live.uptime(findUrl(p(q, "url", "host", "domain", "target", "service", "question", "query")))),
+    "/api-health": (q) => orNoInput(ctx, ["missing_url", "invalid_url", "invalid_host"], "No API address or host name was found in the question, so nothing was checked. Send the endpoint URL (for example https://api.example.com/health) or a host name. Private and internal hosts are never contacted.", { health_verdict: null, status: null }, () => live.apiHealth(findUrl(p(q, "url", "endpoint", "api", "target", "host", "domain", "service", "question", "query")))),
     "/payment-verify": (q) => payment({ bin: p(q, "bin"), card: p(q, "card_number", "card", "number", "pan"), iban: p(q, "iban"), routing: p(q, "routing", "aba", "routing_number") }),
     "/security-review": (q) => review(p(q, "target", "dependencies", "code", "package")),
     "/contract-audit": (q) => contract(p(q, "address", "contract", "target"), p(q, "chain", "network", "chain_id"), p(q, "source", "code")),
